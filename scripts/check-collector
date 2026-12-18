@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scripts/compose test build collector
+scripts/compose test up -d --wait db
+trap 'scripts/compose test stop db' EXIT
+scripts/compose test exec -T db sh /opt/tojo/db/migrate.sh
+scripts/compose test run --rm -T --no-deps collector python - < tests/integration/collector.py

@@ -1,0 +1,46 @@
+"""Run inside the collector container against tojo_test only."""
+
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import psycopg
+
+from tojo.collector import repository
+from tojo.collector.__main__ import poll
+from tojo.collector.client import Result
+from tojo.collector.demo import simulation
+from tojo.collector.schemas import TRAIN
+
+now = datetime.now(UTC)
+with repository.connect() as db:
+    assert db.info.dbname == "tojo_test"
+    repository.acquire(db)
+    with repository.connect() as other:
+        try:
+            repository.acquire(other)
+        except SystemExit as exc:
+            assert "already running" in str(exc)
+        else:
+            raise AssertionError("second collector acquired lock")
+    attempt = repository.reserve(db, TRAIN, now)
+    assert attempt and repository.reserve(db, TRAIN, now) is None
+    try:
+        repository.finish(db, attempt, Result("ok", now, 0, 200), (-1, 0, 0, None, None, None))
+    except psycopg.errors.CheckViolation:
+        pass
+    else:
+        raise AssertionError("invalid summary committed")
+    query = "SELECT outcome FROM monitor.attempt WHERE id=%s"
+    assert db.execute(query, (attempt,)).fetchone() == ("pending",)
+
+with repository.connect() as db:
+    repository.acquire(db)
+    assert db.execute(query, (attempt,)).fetchone() == ("interrupted",)
+    previous = {}
+    with httpx.Client(transport=simulation()) as client:
+        poll(client, TRAIN, "demo", db, now + timedelta(seconds=1), previous)
+        assert previous[TRAIN]
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(503))) as client:
+        poll(client, TRAIN, "demo", db, now + timedelta(seconds=2), previous)
+        assert previous[TRAIN] is None
+print("collector DB checks passed")

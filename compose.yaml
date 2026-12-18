@@ -1,0 +1,60 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: tojo_${TOJO_MODE:?use scripts/compose}
+      TOJO_COLLECTOR_PASSWORD: ${TOJO_COLLECTOR_PASSWORD:?}
+      POSTGRES_PASSWORD: ${TOJO_DB_PASSWORD:?}
+      TOJO_READER_PASSWORD: ${TOJO_READER_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db:/opt/tojo/db:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  grafana:
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${TOJO_GRAFANA_PASSWORD:?}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      TOJO_DATABASE: tojo_${TOJO_MODE:?}
+      TOJO_READER_PASSWORD: ${TOJO_READER_PASSWORD:?}
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/opt/tojo/dashboards:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  collector:
+    profiles: ["app"]
+    image: tojo-python:local
+    build: .
+    environment:
+      PGHOST: db
+      PGUSER: tojo_collector
+      PGDATABASE: tojo_${TOJO_MODE:?}
+      PGPASSWORD: ${TOJO_COLLECTOR_PASSWORD:?}
+    command: ["python", "-m", "tojo.collector"]
+  site:
+    profiles: ["site"]
+    image: tojo-site:local
+    build: .
+    command: ["python", "-m", "tojo.site", "run"]
+    volumes:
+      - site-data:/app/data
+  reporter:
+    profiles: ["app"]
+    image: tojo-python:local
+    command: ["python", "-m", "tojo.reporter"]
+volumes:
+  pgdata:
+  grafana-data:
+  site-data:

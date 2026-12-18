@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "${1:-}" in
+  dev|test|prod) mode=$1; shift ;;
+  *) echo 'usage: scripts/compose dev|test|prod COMMAND ...' >&2; exit 2 ;;
+esac
+export TOJO_MODE=$mode
+file=".env.$mode"
+if [[ ! -e "$file" ]]; then
+  (umask 077; set -C
+   python3 - <<'PY' > "$file"
+import secrets
+for key in ("TOJO_DB_PASSWORD", "TOJO_READER_PASSWORD", "TOJO_GRAFANA_PASSWORD"):
+    print(f"{key}={secrets.token_hex(24)}")
+PY
+  )
+fi
+if ! grep -q '^TOJO_COLLECTOR_PASSWORD=' "$file"; then
+  python3 -c 'import secrets; print("TOJO_COLLECTOR_PASSWORD="+secrets.token_hex(24))' >> "$file"
+fi
+args=(-p "tojo-$mode" --env-file "$file" -f compose.yaml)
+if [[ $mode == dev ]]; then args+=(-f compose.dev.yaml); fi
+if [[ $mode == prod ]]; then args+=(-f compose.prod.yaml); fi
+exec docker compose "${args[@]}" "$@"

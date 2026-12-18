@@ -1,0 +1,16 @@
+apiVersion: 1
+datasources:
+  - name: Tojo
+    uid: tojo-pg
+    type: postgres
+    access: proxy
+    url: db:5432
+    user: tojo_reader
+    isDefault: true
+    editable: false
+    jsonData:
+      database: $TOJO_DATABASE
+      sslmode: disable
+      postgresVersion: 1700
+    secureJsonData:
+      password: $TOJO_READER_PASSWORD

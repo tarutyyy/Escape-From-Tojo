@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scripts/compose test up -d --wait db
+trap 'scripts/compose test stop db' EXIT
+for run in 1 2; do
+  scripts/compose test exec -T db sh /opt/tojo/db/migrate.sh
+done
+scripts/compose test exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d tojo_test < tests/integration/check.sql
+scripts/compose test exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d tojo_test < tests/integration/service.sql
+scripts/compose test exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d tojo_test < tests/integration/dataset.sql
