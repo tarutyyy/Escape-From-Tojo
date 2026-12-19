@@ -1,4 +1,12 @@
-from pydantic import AwareDatetime, BaseModel, Field, StrictInt, StrictStr, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 RAILWAY = "odpt.Railway:Tobu.Tojo"
 TRAIN = "Train"
@@ -26,6 +34,33 @@ class Train(Row):
     station: StrictStr = Field(alias="odpt:fromStation", min_length=1)
     destination: StrictStr | None = Field(None, alias="odpt:toStation", min_length=1)
     delay: StrictInt = Field(alias="odpt:delay", ge=0)
+
+    number: str | None = Field(None, alias="odpt:trainNumber")
+    operator: str | None = Field(None, alias="odpt:operator")
+    direction: str | None = Field(None, alias="odpt:railDirection")
+    terminus: str | None = Field(None, alias="odpt:destinationStation")
+    timetable: str | None = Field(None, alias="odpt:trainTimetable")
+
+    invalid_metadata: bool = Field(False, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_metadata(cls, data):
+        if not isinstance(data, dict):
+            return data
+        values = dict(data, invalid_metadata=False)
+        for name in ("terminus", "timetable", "number", "operator", "direction"):
+            key = cls.model_fields[name].alias
+            value = values.get(key)
+            if value is None:
+                continue
+            if name in ("terminus", "timetable") and isinstance(value, list) and len(value) == 1:
+                value = value[0]
+            if not isinstance(value, str) or not value.strip():
+                values["invalid_metadata"] = True
+                value = None
+            values[key] = value
+        return values
 
     def content(self):
         return self.identifier, self.station, self.destination or "", self.delay
