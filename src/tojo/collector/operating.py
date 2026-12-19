@@ -38,7 +38,7 @@ def extension(sample, now):
     )
 
 
-def collect(db, client, key, live):
+def collect(db, client, key, live, *, shadow=None):
     repository.acquire(db)
     anchor = datetime.now(UTC)
     start = monotonic()
@@ -83,6 +83,12 @@ def collect(db, client, key, live):
                 previous[endpoint] = sample.fingerprint()
             if endpoint == TRAIN and sample.rows:
                 extra = extension(sample, result.finished)
+            if shadow is not None and endpoint == TRAIN:
+                try:
+                    shadow.submit(result.finished, sample.rows)
+                except Exception:  # noqa: BLE001 - isolate comparison failures without logging payloads
+                    shadow = None
+                    print("shadow disabled", flush=True)
             print(endpoint, result.outcome, result.status, flush=True)
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
                 print("collection blocked; review before restarting", flush=True)
