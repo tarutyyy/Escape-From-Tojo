@@ -8,6 +8,7 @@ import pytest
 from tojo.collector.observer import observe
 from tojo.collector.schemas import RAILWAY, TRAIN
 from tojo.timetable.calendar import select_day
+from tojo.timetable.comparison import compare
 from tojo.timetable.matching import Network, match
 from tojo.timetable.plan import Pattern, build_schedule
 
@@ -109,3 +110,45 @@ def test_late_after_terminus():
 def test_multiple_references_do_not_fall_back():
     rows = trains({"odpt:trainTimetable": ["local", "unknown"]})
     assert match(NET, rows)[0].status == "unmatched"
+
+
+def test_generated_not_received():
+    rows = trains({})
+    later = NOW + timedelta(minutes=4)
+    snapshot = compare(NET, rows, NOW, NOW)
+    assert snapshot.rows == compare(NET, rows, later, later).rows
+    assert snapshot.rows[0].planned == (("A", "B"),)
+    assert snapshot.rows[0].offset == (-1, 1)
+    assert compare(NET, rows, NOW, rows[0].valid).rows == ()
+    assert compare(NET, [], NOW, NOW).reason == "欠測"
+
+
+def test_inbound_and_unknown_station():
+    at = NOW.replace(hour=9, minute=14)
+    row = trains({})[0].model_copy(
+        update={
+            "generated": at,
+            "valid": at + timedelta(minutes=1),
+            "station": "D",
+            "destination": None,
+            "number": "23",
+            "direction": "in",
+            "terminus": "C",
+            "timetable": None,
+        }
+    )
+    assert compare(NET, [row], at, at).rows[0].offset == (-1, 0)
+    unknown = row.model_copy(update={"station": "X"})
+    assert compare(NET, [unknown], at, at).rows[0].offset is None
+
+
+def test_unseen_and_expiry():
+    rows = trains({"odpt:trainNumber": "999"})
+    assert compare(NET, rows, NOW, NOW).unseen == ("local",)
+    assert not compare(NET, rows, NOW, rows[0].valid).unseen
+
+
+def test_expiration_does_not_resolve_competing_claims():
+    later = NOW + timedelta(seconds=20)
+    rows = trains({}, {"owl:sameAs": "two", "dct:valid": later.isoformat()})
+    assert compare(NET, rows, NOW, later).rows[0].match.status == "ambiguous"
