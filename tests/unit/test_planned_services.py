@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from tojo.timetable.calendar import ScheduleUnavailable, select_day, service_day
-from tojo.timetable.plan import normalize
+from tojo.timetable.calendar import JST, ScheduleUnavailable, select_day, service_day
+from tojo.timetable.plan import Pattern, build_schedule, normalize
 
 CUTOFF = time(3)
 
@@ -74,3 +74,71 @@ def test_bad_events(station, clock):
             "out",
             [("A", None, "08:00"), (station, clock, None)],
         )
+
+
+PATTERNS = {key: Pattern(*row) for key, row in DATA["services"].items()}
+
+
+def schedule(at, patterns=PATTERNS):
+    return build_schedule(select_day(at, CUTOFF, VERSIONS, {}), DATA["stations"], patterns)
+
+
+@pytest.mark.parametrize("case", DATA["cases"], ids=lambda row: row[0])
+def test_phase_one(case):
+    name, day, stamp, _, status, key, position = case
+    at = datetime.fromisoformat(stamp).replace(tzinfo=JST)
+    timetable = schedule(at)
+    assert timetable.plan.day.isoformat() == day
+    # The plan still exists when the observation is unusable.
+    if status != "unique":
+        key = "through" if name == "renumbered" else "local"
+        position = ["A", "B"]
+    assert timetable.positions(at) == {key: (tuple(position),)}
+
+
+@pytest.mark.parametrize(
+    "clock,expected",
+    [
+        ("07:59:59", {}),
+        ("08:00:00", {"local": (("A", "B"), ("A", "A"))}),
+        ("08:04:59", {"local": (("A", "B"), ("B", "B"))}),
+        ("08:05:00", {"local": (("B", "C"), ("B", "B"))}),
+        ("08:10:59", {"local": (("B", "C"), ("C", "C"))}),
+        ("08:11:00", {}),
+        ("09:04:30", {"express": (("A", "D"),)}),
+    ],
+)
+def test_minute_boundaries(clock, expected):
+    at = datetime.fromisoformat(f"2030-03-29T{clock}+09:00")
+    assert schedule(at).positions(at) == expected
+
+
+def test_simultaneous_trains_and_dwell():
+    at = datetime.fromisoformat("2030-03-29T08:05+09:00")
+    extra = Pattern(
+        "v1",
+        "weekday",
+        "02",
+        "in",
+        [("D", None, "08:00"), ("C", "08:03", "08:06"), ("A", "08:15", None)],
+    )
+    plan = schedule(at, {**PATTERNS, "extra": extra})
+    assert plan.positions(at) == {"local": (("B", "C"), ("B", "B")), "extra": (("C", "C"),)}
+    with pytest.raises(ScheduleUnavailable):
+        plan.positions(datetime.fromisoformat("2030-03-30T08:05+09:00"))
+
+
+def test_missing_calendar_data():
+    at = datetime.fromisoformat("2030-04-06T08:05+09:00")
+    with pytest.raises(ScheduleUnavailable):
+        schedule(at)
+
+
+def test_unknown_version_and_incomplete_stop():
+    at = datetime.fromisoformat("2030-03-29T08:05+09:00")
+    unknown = select_day(at, CUTOFF, {"v3": VERSIONS["v1"]}, {})
+    with pytest.raises(ScheduleUnavailable):
+        build_schedule(unknown, DATA["stations"], PATTERNS)
+    broken = Pattern("v1", "weekday", "02", "out", [("A", None, "08:00"), ("B", "08:05")])
+    with pytest.raises(ScheduleUnavailable):
+        schedule(at, {**PATTERNS, "broken": broken})

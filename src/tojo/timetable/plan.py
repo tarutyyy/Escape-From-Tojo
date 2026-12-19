@@ -1,10 +1,11 @@
 """Build one operating day's local timetable without fetching or persisting data."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
+from itertools import pairwise
 
-from .calendar import JST, PlanDay, ScheduleUnavailable
+from .calendar import JST, PlanDay, ScheduleUnavailable, service_day
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,10 @@ def normalize(
     stops = []
     previous = -1
     last_time = None
-    for i, (station, arrival, departure) in enumerate(rows):
+    for i, row in enumerate(rows):
+        if len(row) != 3:
+            raise ScheduleUnavailable("expected station, arrival and departure")
+        station, arrival, departure = row
         if not station or indices.get(station, -1) <= previous:
             raise ScheduleUnavailable("unknown station or invalid order")
         previous = indices[station]
@@ -66,3 +70,51 @@ def normalize(
                 last_time = stamp
         stops.append(stop)
     return Service(identifier, number, direction, tuple(stops))
+
+
+@dataclass(frozen=True)
+class Pattern:
+    version: str
+    calendar: str
+    number: str | None
+    direction: str
+    stops: Sequence[Sequence[str | None]]
+
+
+@dataclass(frozen=True)
+class DaySchedule:
+    plan: PlanDay
+    services: tuple[Service, ...]
+
+    def positions(self, at: datetime) -> dict[str, tuple[tuple[str, str], ...]]:
+        """Return possible station pairs. Equal endpoints denote a station."""
+        if service_day(at, self.plan.cutoff) != self.plan.day:
+            raise ScheduleUnavailable("timestamp outside selected day")
+        minute = at.astimezone(JST).replace(second=0, microsecond=0)
+        result = {}
+        for service in self.services:
+            candidates = []
+            for left, right in pairwise(service.stops):
+                if left.departure <= minute <= right.arrival:
+                    candidates.append((left.station, right.station))
+            for stop in service.stops:
+                first = stop.arrival or stop.departure
+                last = stop.departure or stop.arrival
+                if first <= minute <= last:
+                    candidates.append((stop.station, stop.station))
+            if candidates:
+                result[service.identifier] = tuple(candidates)
+        return result
+
+
+def build_schedule(
+    plan: PlanDay, stations: Sequence[str], patterns: Mapping[str, Pattern]
+) -> DaySchedule:
+    services = tuple(
+        normalize(plan, stations, key, row.number, row.direction, row.stops)
+        for key, row in patterns.items()
+        if (row.version, row.calendar) == (plan.version, plan.calendar)
+    )
+    if not services:
+        raise ScheduleUnavailable("no timetable for selected version and calendar")
+    return DaySchedule(plan, services)
