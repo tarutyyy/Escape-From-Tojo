@@ -27,6 +27,24 @@ class Train(Row):
     destination: StrictStr | None = Field(None, alias="odpt:toStation", min_length=1)
     delay: StrictInt = Field(alias="odpt:delay", ge=0)
 
+    number: str | None = Field(None, alias="odpt:trainNumber")
+    operator: str | None = Field(None, alias="odpt:operator")
+    direction: str | None = Field(None, alias="odpt:railDirection")
+    terminus: str | None = Field(None, alias="odpt:destinationStation")
+    timetable: str | None = Field(None, alias="odpt:trainTimetable")
+
+    @field_validator("terminus", "timetable", mode="before")
+    @classmethod
+    def single_value(cls, value):
+        if isinstance(value, list) and len(value) == 1:
+            value = value[0]
+        return value if isinstance(value, str) and value.strip() else None
+
+    @field_validator("number", "operator", "direction", mode="before")
+    @classmethod
+    def optional_text(cls, value):
+        return value if isinstance(value, str) and value.strip() else None
+
     def content(self):
         return self.identifier, self.station, self.destination or "", self.delay
 
