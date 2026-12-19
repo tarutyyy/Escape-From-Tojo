@@ -82,3 +82,84 @@ def section(
         if service.identifier in plan:
             planned.append(plan[service.identifier])
     return Counts(count(planned), count(observed))
+
+
+@dataclass(frozen=True)
+class Frame:
+    snapshot: Snapshot
+    # Positive evidence, keyed by service ID. Missing toStation alone is insufficient.
+    stopped: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class Departure:
+    service: str
+    scheduled: datetime
+    earliest: datetime
+    latest: datetime
+
+
+def calls(network: Network, station: str, direction: str) -> dict[str, datetime]:
+    order = _order(network, direction)
+    if station not in order:
+        raise ValueError("unknown station")
+    departures = {
+        service.identifier: stop.departure
+        for service in network.schedule.services
+        if service.direction == direction
+        for stop in service.stops
+        if stop.station == station and stop.departure is not None
+    }
+    return dict(sorted(departures.items(), key=lambda pair: pair[1]))
+
+
+def _states(
+    network: Network, frame: Frame, station: str, direction: str, scheduled: dict[str, datetime]
+):
+    order = _order(network, direction)
+    target = order.index(station)
+    states = {}
+    for row in frame.snapshot.rows:
+        service = row.match.service
+        if service is None:
+            return None
+        key = service.identifier
+        if key not in scheduled:
+            continue
+        train = row.match.train
+        a, b = train.station, train.destination or train.station
+        if a not in order or b not in order or order.index(a) > order.index(b):
+            return None
+        if key in frame.stopped and a == station and b == station:
+            states[key] = "stopped"
+        elif order.index(a) >= target and order.index(b) > target:
+            states[key] = "past"
+    return states
+
+
+def departure_windows(
+    network: Network,
+    station: str,
+    direction: str,
+    previous: Frame,
+    current: Frame,
+    *,
+    max_gap: timedelta,
+) -> list[Departure]:
+    scheduled = calls(network, station, direction)
+    times = []
+    states = []
+    for frame in (previous, current):
+        stamp = _instant(network, frame.snapshot, timedelta())
+        state = _states(network, frame, station, direction, scheduled)
+        if stamp is None or state is None or frame.snapshot.unseen:
+            return []
+        times.append(stamp)
+        states.append(state)
+    if not timedelta() < times[1] - times[0] <= max_gap:
+        return []
+    return [
+        Departure(key, scheduled[key], *times)
+        for key in scheduled
+        if states[0].get(key) == "stopped" and states[1].get(key) == "past"
+    ]

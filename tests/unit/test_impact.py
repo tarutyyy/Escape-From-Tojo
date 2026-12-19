@@ -5,7 +5,7 @@ import pytest
 from tojo.collector.schemas import RAILWAY, Train
 from tojo.timetable.calendar import select_day
 from tojo.timetable.comparison import compare
-from tojo.timetable.impact import Bounds, Counts, section
+from tojo.timetable.impact import Bounds, Counts, Frame, calls, departure_windows, section
 from tojo.timetable.matching import Network
 from tojo.timetable.plan import Pattern, build_schedule
 
@@ -83,3 +83,38 @@ def test_skew():
     assert section(NET, snap, "out", "A", "D", max_skew=timedelta(seconds=5)).observed == Bounds(
         2, 2
     )
+
+
+def frame(seconds, first=360, second=660):
+    locations = [("back", "D", "C")]
+    stopped = set()
+    for key, start, departure in [("one", 0, first), ("two", 300, second)]:
+        if seconds < start:
+            continue
+        if seconds < departure - 60:
+            locations.append((key, "A", "B"))
+        elif seconds < departure:
+            stopped.add(key)
+            locations.append((key, "B", None))
+        else:
+            locations.append((key, "B", "C"))
+    return Frame(sample(seconds, *locations), frozenset(stopped))
+
+
+GAP = timedelta(seconds=30)
+
+
+def test_stopping_services():
+    assert list(calls(NET, "B", "out")) == ["one", "two"]
+    assert not calls(NET, "B", "in")
+    assert not calls(NET, "D", "out")
+
+
+def test_departure_bracket():
+    before, after = frame(330), frame(360)
+    (dep,) = departure_windows(NET, "B", "out", before, after, max_gap=GAP)
+    assert dep.service == "one"
+    assert dep.earliest == BASE + timedelta(seconds=330)
+    assert dep.latest == BASE + timedelta(seconds=360)
+    assert not departure_windows(NET, "B", "out", Frame(before.snapshot), after, max_gap=GAP)
+    assert not departure_windows(NET, "B", "out", frame(300), after, max_gap=GAP)
