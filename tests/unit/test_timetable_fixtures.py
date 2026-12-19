@@ -1,6 +1,7 @@
 """Check the synthetic test oracle independently of the future matcher."""
 
 import json
+from copy import deepcopy
 from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -87,3 +88,28 @@ def check_case(case, services):
         and order.index(end or start) <= order.index(right[0])
         for left, right in pairwise(stops)
     ), "observation inconsistent with delay"
+
+
+def example(name):
+    return deepcopy(next(row for row in DATA["cases"] if row[0] == name))
+
+
+def test_reject_duplicate_candidate():
+    services = {**SERVICES, "duplicate": SERVICES["local"]}
+    with pytest.raises(AssertionError, match="unexpected candidates"):
+        check_case(example("on_time"), services)
+
+
+@pytest.mark.parametrize(
+    ("name", "field", "value", "reason"),
+    [
+        ("delay", 4, 0, "observation inconsistent with delay"),
+        ("on_time", 3, "A", "invalid observed segment"),
+        ("weekend", 0, "999", "unexpected candidates"),
+    ],
+)
+def test_reject_corrupt_observation(name, field, value, reason):
+    case = example(name)
+    case[3][field] = value
+    with pytest.raises(AssertionError, match=reason):
+        check_case(case, SERVICES)
