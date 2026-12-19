@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from tojo.timetable.calendar import ScheduleUnavailable, select_day, service_day
+from tojo.timetable.plan import normalize
 
 CUTOFF = time(3)
 
@@ -48,3 +49,28 @@ def test_holiday_and_unavailable_plans():
             select_day(at, CUTOFF, versions, {})
     with pytest.raises(ScheduleUnavailable):
         select_day(at, CUTOFF, VERSIONS, {at.date(): None})
+
+
+def test_overnight_events():
+    at = datetime.fromisoformat("2030-03-30T00:02+09:00")
+    plan = select_day(at, CUTOFF, VERSIONS, {})
+    service = normalize(plan, DATA["stations"], "night", *DATA["services"]["night"][2:])
+    assert service.stops[0].departure.isoformat() == "2030-03-29T23:58:00+09:00"
+    assert service.stops[1].arrival.isoformat() == "2030-03-30T00:06:00+09:00"
+
+
+@pytest.mark.parametrize(
+    "station,clock",
+    [("X", "08:05"), ("A", "08:05"), ("B", "07:59"), ("B", None), ("B", "08:01:30")],
+)
+def test_bad_events(station, clock):
+    plan = select_day(datetime.fromisoformat("2030-03-29T08:00+09:00"), CUTOFF, VERSIONS, {})
+    with pytest.raises(ScheduleUnavailable):
+        normalize(
+            plan,
+            DATA["stations"],
+            "bad",
+            "01",
+            "out",
+            [("A", None, "08:00"), (station, clock, None)],
+        )
