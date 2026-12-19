@@ -41,7 +41,10 @@ def check_case(case, services):
         return
     number, direction, start, end, delay, reference, terminus = observation
     assert start in STATIONS and (end is None or end in STATIONS)
-    assert delay >= 0
+    assert type(delay) is int and delay >= 0
+    if end is not None:
+        step = STATIONS.index(end) - STATIONS.index(start)
+        assert step == (1 if direction == "out" else -1), "invalid observed segment"
     calendar = "weekend" if instant(day, "00:00").weekday() >= 5 else "weekday"
     candidates = []
     for service_id, (version, days, train, route, stops) in services.items():
@@ -74,3 +77,13 @@ def check_case(case, services):
         [left[0], right[0]] == position and event(left[2]) < now < event(right[1])
         for left, right in pairwise(stops)
     )
+
+    # Synthetic trains run at a constant offset from their scheduled events.
+    scheduled = now - timedelta(seconds=delay)
+    order = STATIONS if direction == "out" else STATIONS[::-1]
+    assert any(
+        event(left[2]) <= scheduled < event(right[1])
+        and order.index(left[0]) <= order.index(start)
+        and order.index(end or start) <= order.index(right[0])
+        for left, right in pairwise(stops)
+    ), "observation inconsistent with delay"
