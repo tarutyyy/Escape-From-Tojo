@@ -30,6 +30,10 @@ def test_schedule(key):
 
 @pytest.mark.parametrize("case", DATA["cases"], ids=lambda row: row[0])
 def test_expected_position(case):
+    check_case(case, SERVICES)
+
+
+def check_case(case, services):
     name, day, generated, observation, status, key, position = case
     now = datetime.fromisoformat(generated).replace(tzinfo=JST)
     if observation is None or DATA["received_after_seconds"].get(name, 0) >= DATA["valid_seconds"]:
@@ -38,18 +42,28 @@ def test_expected_position(case):
     number, direction, start, end, delay, reference, terminus = observation
     assert start in STATIONS and (end is None or end in STATIONS)
     assert delay >= 0
+    calendar = "weekend" if instant(day, "00:00").weekday() >= 5 else "weekday"
+    candidates = []
+    for service_id, (version, days, train, route, stops) in services.items():
+        first, last = DATA["versions"][version]
+        if not (first <= day <= last and days == calendar and direction == route):
+            continue
+        if reference is not None and reference != service_id:
+            continue
+        if number is None and reference is None:
+            continue
+        if number is not None and number != train:
+            continue
+        if terminus is not None and terminus != DATA["termini"].get(service_id, stops[-1][0]):
+            continue
+        candidates.append(service_id)
+
     if status == "unmatched":
-        assert key is position is reference is None
-        assert number not in {service[2] for service in SERVICES.values()}
+        assert key is position is None and not candidates
         return
     assert status == "unique"
-    version, calendar, planned_number, planned_direction, stops = SERVICES[key]
-    first, last = DATA["versions"][version]
-    assert first <= day <= last
-    assert (calendar == "weekend") == (instant(day, "00:00").weekday() >= 5)
-    assert direction == planned_direction
-    assert reference == key if reference else number == planned_number
-    assert terminus is None or terminus == DATA["termini"].get(key, stops[-1][0])
+    assert candidates == [key], f"unexpected candidates: {candidates}"
+    stops = services[key][-1]
     origin = instant(day, stops[0][2])
 
     def event(clock):
