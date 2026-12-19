@@ -9,6 +9,7 @@ from tojo.collector.observer import observe
 from tojo.collector.schemas import RAILWAY, TRAIN
 from tojo.timetable.calendar import select_day
 from tojo.timetable.comparison import compare
+from tojo.timetable.demo import render, replay
 from tojo.timetable.matching import Network, match
 from tojo.timetable.plan import Pattern, build_schedule
 
@@ -152,3 +153,43 @@ def test_expiration_does_not_resolve_competing_claims():
     later = NOW + timedelta(seconds=20)
     rows = trains({}, {"owl:sameAs": "two", "dct:valid": later.isoformat()})
     assert compare(NET, rows, NOW, later).rows[0].match.status == "ambiguous"
+
+
+@pytest.mark.parametrize("case", DATA["cases"], ids=lambda row: row[0])
+def test_replay_oracle(case):
+    name, _, _, _, status, key, position = case
+    snapshot = dict(replay(DATA))[name]
+    text = render(snapshot)
+    if status == "unknown":
+        assert not snapshot.rows and "判定不能" in text and "計画側のみ" not in text
+        return
+    (result,) = snapshot.rows
+    assert result.match.status == status
+    if key:
+        assert result.match.service.identifier == key
+        assert result.planned == (tuple(position),)
+        assert not snapshot.unseen
+    else:
+        assert result.match.service is None and snapshot.unseen
+    assert "受信時の古さ" in text and "期限" in text
+    if name == "delay":
+        assert result.offset == (-2, 0)
+        assert "遅延 300秒" in text
+
+
+def test_unavailable_day_is_not_an_empty_plan():
+    tomorrow = NOW + timedelta(days=1)
+    row = trains({})[0].model_copy(
+        update={"generated": tomorrow, "valid": tomorrow + timedelta(minutes=1)}
+    )
+    result = compare(NET, [row], tomorrow, tomorrow)
+    assert "判定不能" in render(result)
+    assert not result.unseen and not result.rows
+
+
+def test_classification_counts():
+    rows = trains({}, {"owl:sameAs": "two"}, {"owl:sameAs": "three", "odpt:trainNumber": "999"})
+    result = compare(NET, rows, NOW, NOW)
+    statuses = [r.match.status for r in result.rows]
+    assert sum(statuses.count(s) for s in ("unique", "ambiguous", "unmatched")) == len(rows) == 3
+    assert not result.unseen and "割当競合" in render(result)

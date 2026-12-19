@@ -70,7 +70,7 @@ def compare(network: Network, rows: Sequence[Train], received: datetime, at: dat
             try:
                 plans[row.generated] = network.schedule.positions(row.generated)
             except ScheduleUnavailable:
-                plans[row.generated] = {}
+                return Snapshot(at, received, version, (), (), "営業日と計画の不一致")
     matches = [
         m
         for m in match(network, [r for r in rows if r.generated <= received < r.valid])
