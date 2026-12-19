@@ -1,0 +1,17 @@
+{
+  "operator": "Synthetic",
+  "railway": "Example",
+  "stations": ["A", "B", "C", "D"],
+  "versions": {"v1": ["2030-01-01", "2030-03-31"], "v2": ["2030-04-01", "2030-12-31"]},
+  "services": {
+    "local": ["v1", "weekday", "01", "out", [["A", null, "08:00"], ["B", "08:04", "08:05"], ["C", "08:10", null]]],
+    "holiday": ["v1", "weekend", "01", "out", [["A", null, "08:10"], ["B", "08:15", null]]],
+    "night": ["v1", "weekday", "99", "in", [["D", null, "23:58"], ["C", "00:06", null]]]
+  },
+  "cases": [
+    ["on_time", "2030-03-29", "2030-03-29T08:02", ["01", "out", "A", "B", 0, null, "C"], "unique", "local", ["A", "B"]],
+    ["delay", "2030-03-29", "2030-03-29T08:07", ["01", "out", "A", "B", 300, null, "C"], "unique", "local", ["B", "C"]],
+    ["weekend", "2030-03-30", "2030-03-30T08:12", ["01", "out", "A", "B", 0, "holiday", "B"], "unique", "holiday", ["A", "B"]],
+    ["midnight", "2030-03-29", "2030-03-30T00:02", ["99", "in", "D", "C", 0, null, "C"], "unique", "night", ["D", "C"]]
+  ]
+}
