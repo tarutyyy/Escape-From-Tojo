@@ -1,8 +1,10 @@
 """Direction-specific analysis of synthetic timetable snapshots."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .calendar import service_day
 from .comparison import Snapshot
 from .matching import Network
 
@@ -27,6 +29,9 @@ def _instant(network: Network, snapshot: Snapshot, max_skew: timedelta) -> datet
     if snapshot.reason or not snapshot.rows or snapshot.version != network.schedule.plan.version:
         return None
     times = [row.match.train.generated for row in snapshot.rows]
+    plan = network.schedule.plan
+    if any(service_day(t, plan.cutoff) != plan.day for t in times):
+        return None
     if max(times) - min(times) > max_skew:
         return None
     return max(times)
@@ -130,7 +135,13 @@ def _states(
         a, b = train.station, train.destination or train.station
         if a not in order or b not in order or order.index(a) > order.index(b):
             return None
-        if key in frame.stopped and a == station and b == station:
+        if order.index(a) < order.index(service.stops[0].station) or order.index(b) > order.index(
+            service.stops[-1].station
+        ):
+            return None
+        if order.index(a) < target and order.index(b) <= target:
+            states[key] = "approaching"
+        elif key in frame.stopped and a == station and b == station:
             states[key] = "stopped"
         elif order.index(a) >= target and order.index(b) > target:
             states[key] = "past"
@@ -156,6 +167,8 @@ def departure_windows(
             return []
         times.append(stamp)
         states.append(state)
+    if not timedelta() < current.snapshot.received - previous.snapshot.received <= max_gap:
+        return []
     if not timedelta() < times[1] - times[0] <= max_gap:
         return []
     return [
@@ -163,3 +176,83 @@ def departure_windows(
         for key in scheduled
         if states[0].get(key) == "stopped" and states[1].get(key) == "past"
     ]
+
+
+@dataclass(frozen=True)
+class Headway:
+    first: str
+    second: str
+    planned: timedelta
+    minimum: timedelta
+    maximum: timedelta
+    pending: bool
+
+    @property
+    def extended(self) -> bool:
+        # Minute precision permits almost one extra minute between scheduled events.
+        return not self.pending and self.minimum >= self.planned + timedelta(minutes=1)
+
+
+def headways(
+    network: Network, station: str, direction: str, frames: Iterable[Frame], *, max_gap: timedelta
+) -> list[Headway]:
+    """Return complete intervals and at most one ongoing elapsed-time range."""
+    if max_gap <= timedelta():
+        raise ValueError("max_gap must be positive")
+    scheduled = calls(network, station, direction)
+    keys = list(scheduled)
+    results = []
+    previous = None
+    last = None
+    pending = None
+    for frame in frames:
+        pending = None
+        stamp = _instant(network, frame.snapshot, timedelta())
+        states = _states(network, frame, station, direction, scheduled)
+        if stamp is None or frame.snapshot.unseen or states is None:
+            previous = last = None
+            continue
+        if previous is not None:
+            old = _instant(network, previous.snapshot, timedelta())
+            if (
+                not timedelta() < stamp - old <= max_gap
+                or not timedelta() < frame.snapshot.received - previous.snapshot.received <= max_gap
+            ):
+                previous = last = None
+        if previous is not None:
+            events = departure_windows(
+                network, station, direction, previous, frame, max_gap=max_gap
+            )
+            if len(events) > 1:
+                last = None
+            elif events:
+                event = events[0]
+                if last and keys.index(event.service) == keys.index(last.service) + 1:
+                    results.append(
+                        Headway(
+                            last.service,
+                            event.service,
+                            event.scheduled - last.scheduled,
+                            event.earliest - last.latest,
+                            event.latest - last.earliest,
+                            False,
+                        )
+                    )
+                last = event
+        if last and keys.index(last.service) + 1 < len(keys):
+            following = keys[keys.index(last.service) + 1]
+            if states.get(following) in ("stopped", "approaching"):
+                pending = Headway(
+                    last.service,
+                    following,
+                    scheduled[following] - last.scheduled,
+                    stamp - last.latest,
+                    stamp - last.earliest,
+                    True,
+                )
+            elif states.get(following) == "past":
+                last = None
+        previous = frame
+    if pending:
+        results.append(pending)
+    return results
