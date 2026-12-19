@@ -1,5 +1,6 @@
 """JST service window and staggered polling for the systemd job."""
 
+import os
 from datetime import UTC, datetime, time, timedelta, timezone
 from time import monotonic, sleep
 
@@ -125,7 +126,19 @@ def run(live=False):
                 transport=None if live else simulation(), timeout=5, trust_env=False
             ) as client,
         ):
-            return collect(db, client, key, live)
+            spec = os.environ.get("TOJO_SHADOW_TRIAL") if live else None
+            if not spec:
+                return collect(db, client, key, live)
+            try:
+                from . import trial
+
+                session = trial.start(spec, key, END)
+            except Exception:  # noqa: BLE001 - optional setup must not interrupt collection
+                return collect(db, client, key, live)
+            try:
+                return collect(db, client, key, live, shadow=session[0])
+            finally:
+                trial.stop(session)
     except psycopg.Error:
         print("database unavailable or write failed")
         return 1

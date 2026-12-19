@@ -8,6 +8,8 @@ from tojo.timetable.calendar import JST
 from tojo.timetable.comparison import compare
 from tojo.timetable.matching import Network
 
+from .static_plan import DIRECTIONS
+
 
 class Shadow:
     def __init__(self, capacity=2, clock=lambda: datetime.now(UTC)):
@@ -33,6 +35,7 @@ class Shadow:
             self.counts["discarded"] += len(self.pending)
             self.pending.clear()
             self.network = network
+            self.condition.notify_all()
 
     def submit(self, received, rows):
         with self.condition:
@@ -67,6 +70,8 @@ class Shadow:
                 counts, groups = self._measure(network, received, rows)
             except Exception:  # noqa: BLE001 - isolate comparison failures without logging payloads
                 counts, groups = Counter(errors=1), Counter()
+            finally:
+                del rows, network
             with self.condition:
                 if generation == self.generation:
                     self.counts.update(counts)
@@ -76,6 +81,12 @@ class Shadow:
                 self.condition.notify_all()
 
     def _measure(self, network, received, rows):
+        rows = tuple(
+            row.model_copy(update={"direction": DIRECTIONS[row.direction]})
+            if row.direction in DIRECTIONS
+            else row
+            for row in rows
+        )
         snapshot = compare(network, rows, received, self.clock())
         counts = Counter(
             samples=1,
@@ -85,6 +96,9 @@ class Shadow:
             gaps=int(bool(snapshot.reason)),
         )
         groups = Counter()
+        for train in rows:
+            direction = train.direction if train.direction in ("in", "out") else "unknown"
+            groups[direction, train.generated.astimezone(JST).hour, "valid", "有効観測"] += 1
         for result in snapshot.rows:
             match = result.match
             row = match.train

@@ -1,13 +1,18 @@
+import json
+import socket
 from datetime import datetime, time, timedelta
 from threading import Event
 
+import httpx
 import pytest
 
 from tojo.collector import operating as op
+from tojo.collector import trial
 from tojo.collector.client import Result
 from tojo.collector.schemas import RAILWAY, Train
 from tojo.collector.shadow import Shadow
-from tojo.timetable.calendar import select_day
+from tojo.collector.static_plan import download, prepare
+from tojo.timetable.calendar import ScheduleUnavailable, select_day
 from tojo.timetable.matching import Network
 from tojo.timetable.plan import Pattern, build_schedule
 
@@ -163,3 +168,123 @@ def test_same_writes_and_requests(monkeypatch):
     finally:
         worker.close()
     assert replay(None) == baseline
+
+
+RAIL = {
+    "owl:sameAs": RAILWAY,
+    "odpt:stationOrder": [
+        {"odpt:index": 1, "odpt:station": "A"},
+        {"odpt:index": 2, "odpt:station": "B"},
+    ],
+    "odpt:operator": "synthetic",
+    "odpt:ascendingRailDirection": "odpt.RailDirection:Outbound",
+    "odpt:descendingRailDirection": "odpt.RailDirection:Inbound",
+}
+PLAN = {
+    "owl:sameAs": "one",
+    "odpt:operator": "synthetic",
+    "odpt:railway": RAILWAY,
+    "odpt:calendar": "odpt.Calendar:Weekday",
+    "odpt:trainNumber": "1",
+    "odpt:railDirection": "odpt.RailDirection:Outbound",
+    "odpt:destinationStation": ["B"],
+    "odpt:trainTimetableObject": [
+        {"odpt:departureStation": "A", "odpt:departureTime": "08:00"},
+        {"odpt:arrivalStation": "B", "odpt:arrivalTime": "08:05"},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "status,headers,size",
+    [
+        (429, {}, 1),
+        (200, {"Retry-After": "30"}, 1),
+        (200, {"X-RateLimit-Remaining-Day": "0"}, 1),
+        (200, {}, 0),
+        (200, {}, 1000),
+    ],
+)
+def test_no_retry_or_truncated_plan(status, headers, size):
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        return httpx.Response(status, headers=headers, json=[RAIL] * size)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(respond)) as client,
+        pytest.raises(ScheduleUnavailable),
+    ):
+        download(client, "demo", "weekday", lambda: True)
+    assert calls == ["/api/v4/odpt:Railway"]
+
+
+def test_static_queries_and_directions():
+    def respond(request):
+        if request.url.path.endswith(":Railway"):
+            assert request.url.params["owl:sameAs"] == RAILWAY
+            return httpx.Response(200, json=[RAIL])
+        assert request.url.path.endswith(":TrainTimetable")
+        assert request.url.params["odpt:calendar"] == "odpt.Calendar:Weekday"
+        return httpx.Response(200, json=[PLAN])
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        rail, rows = download(client, "demo", "weekday", lambda: True)
+    network = prepare(rail, rows, NOW.date(), "weekday", time(3))
+    row = TRAIN_ROW.model_copy(update={"direction": "odpt.RailDirection:Outbound"})
+    worker = Shadow(clock=lambda: NOW)
+    try:
+        worker.replace(network)
+        worker.submit(NOW, [row])
+        wait_for(worker, "unique")
+        assert row.direction == "odpt.RailDirection:Outbound"
+    finally:
+        worker.close()
+    with pytest.raises(ScheduleUnavailable):
+        prepare(rail, rows * 2, NOW.date(), "weekday", time(3))
+
+
+@pytest.mark.parametrize("wrong_version", [True, False])
+def test_trial_control(monkeypatch, tmp_path, wrong_version):
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return NOW
+
+    monkeypatch.setattr(trial, "datetime", Clock)
+    monkeypatch.setattr(trial, "STOP", tmp_path / "stop")
+    monkeypatch.setattr(trial, "STATUS", str(tmp_path / "status"))
+    monkeypatch.setattr(trial, "download", lambda *args: (RAIL, [PLAN]))
+    version = prepare(RAIL, [PLAN], NOW.date(), "weekday", time(3)).schedule.plan.version
+    config = json.dumps(
+        {
+            "day": str(NOW.date()),
+            "calendar": "weekday",
+            "cutoff": "03:00",
+            "version": "wrong" if wrong_version else version,
+        }
+    )
+    session = trial.start(config, "demo", NOW + timedelta(hours=1))
+    worker, _, thread = session
+    try:
+        if wrong_version:
+            thread.join(timeout=2)
+            assert worker.closed and worker.network is None
+            return
+        with worker.condition:
+            assert worker.condition.wait_for(lambda: worker.network is not None, timeout=2)
+        worker.clock = lambda: NOW
+        worker.submit(NOW, [TRAIN_ROW])
+        wait_for(worker, "unique")
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(2)
+            client.connect(trial.STATUS)
+            report = json.loads(client.makefile().read())
+        assert report["counts"]["unique"] == 1
+        assert "owl:sameAs" not in str(report)
+        trial.STOP.touch()
+        thread.join(timeout=2)
+        assert worker.closed and worker.network is None
+    finally:
+        trial.stop(session)
