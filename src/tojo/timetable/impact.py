@@ -250,7 +250,8 @@ def headways(
                     stamp - last.earliest,
                     True,
                 )
-            elif states.get(following) == "past":
+            # After scheduled arrival, a missing late train no longer appears in unseen.
+            elif states.get(following) == "past" or stamp >= scheduled[following]:
                 last = None
         previous = frame
     if pending:

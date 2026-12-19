@@ -187,3 +187,13 @@ def test_inbound_departure_and_passing_train():
     (event,) = departure_windows(network, "B", "in", before, after, max_gap=GAP)
     assert event.service == "inbound" and event.latest - event.earliest == GAP
     assert list(calls(network, "B", "in")) == ["inbound"]
+
+
+def test_missing_late_train_after_scheduled_terminus():
+    frames = series(1020, 1020)
+    (continuous,) = headways(NET, "B", "out", frames, max_gap=GAP)
+    assert continuous.extended
+    # At 08:15:30 the delayed second train is already outside the planned set.
+    frames[20] = Frame(sample(930, ("one", "B", "C"), ("back", "D", "C")))
+    assert not frames[20].snapshot.unseen
+    assert not headways(NET, "B", "out", frames, max_gap=GAP)
