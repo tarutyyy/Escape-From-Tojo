@@ -288,3 +288,23 @@ def test_trial_control(monkeypatch, tmp_path, wrong_version):
         assert worker.closed and worker.network is None
     finally:
         trial.stop(session)
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ("遅延の可能性があります", "遅延の案内"),
+        ("運転を再開しました", "運転再開の案内"),
+        ("運転見合わせ", "運転見合わせの案内"),
+        ("平常通り", "平常運転"),
+        ("架空のお知らせ", "案内あり"),
+    ],
+)
+def test_trial_notice_baseline(body, expected):
+    sample = op.observe(op.INFO, [ROW | {"odpt:trainInformationText": {"ja": body}}], NOW)
+    baseline = op.service_record(op.INFO, sample, baseline=True)
+    normal = op.service_record(op.INFO, sample)
+    assert baseline[6] == expected
+    assert baseline[:6] == normal[:6] and baseline[7] == normal[7]
+    if "可能性" in body:
+        assert normal[6] == "予告"

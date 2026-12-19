@@ -16,7 +16,20 @@ def describe(endpoint, observation, now):
     )
 
 
-def service_record(endpoint, sample):
+def _baseline_label(status, body):
+    """Keep the pre-trial announcement categories for paired comparisons."""
+    if "運転を再開しました" in body or "運転再開しました" in body:
+        return "運転再開の案内"
+    if "運転を見合わせています" in body or "運転見合わせ" in body:
+        return "運転見合わせの案内"
+    if "遅れ" in body or "遅延" in body:
+        return "遅延の案内"
+    if "平常どおり" in body or "平常通り" in body:
+        return "平常運転"
+    return status or "案内あり"
+
+
+def service_record(endpoint, sample, *, baseline=False):
     """Retain only counts and an announcement category plus a comparison digest."""
     import hashlib
     import json
@@ -34,6 +47,8 @@ def service_record(endpoint, sample):
         delays = [r.delay for r in rows]
         return (*base, sum(d > 0 for d in delays), max(delays), None, None)
     content = sorted(r.content() for r in rows)
-    labels = {classify(body) for _, body in content}
+    labels = {
+        _baseline_label(status, body) if baseline else classify(body) for status, body in content
+    }
     digest = hashlib.sha256(json.dumps(content).encode()).hexdigest()
     return (*base, None, None, " / ".join(sorted(labels)), digest)

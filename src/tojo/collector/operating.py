@@ -40,6 +40,7 @@ def extension(sample, now):
 
 
 def collect(db, client, key, live, *, shadow=None):
+    baseline = live and bool(os.environ.get("TOJO_SHADOW_TRIAL"))
     repository.acquire(db)
     anchor = datetime.now(UTC)
     start = monotonic()
@@ -75,7 +76,7 @@ def collect(db, client, key, live, *, shadow=None):
             if not live and result.outcome in ("ok", "empty"):
                 summary = sample.summary(previous.get(endpoint))
             service = (
-                (*service_record(endpoint, sample), Jsonb(sample.exclusions))
+                (*service_record(endpoint, sample, baseline=baseline), Jsonb(sample.exclusions))
                 if result.outcome in ("ok", "empty")
                 else None
             )
