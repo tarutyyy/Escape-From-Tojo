@@ -1,8 +1,10 @@
+import json
 from datetime import date, datetime, time
+from pathlib import Path
 
 import pytest
 
-from tojo.timetable.calendar import service_day
+from tojo.timetable.calendar import ScheduleUnavailable, select_day, service_day
 
 CUTOFF = time(3)
 
@@ -22,3 +24,27 @@ def test_service_day(stamp, expected):
 def test_naive_timestamp():
     with pytest.raises(ValueError):
         service_day(datetime(2030, 3, 30), CUTOFF)
+
+
+DATA = json.loads((Path(__file__).parents[1] / "fixtures/timetable/cases.json").read_text())
+VERSIONS = {
+    key: (date.fromisoformat(start), date.fromisoformat(end))
+    for key, (start, end) in DATA["versions"].items()
+}
+
+
+def test_revision_after_midnight():
+    before = select_day(datetime.fromisoformat("2030-04-01T02:59+09:00"), CUTOFF, VERSIONS, {})
+    after = select_day(datetime.fromisoformat("2030-04-01T03:00+09:00"), CUTOFF, VERSIONS, {})
+    assert (before.version, before.calendar) == ("v1", "weekend")
+    assert (after.version, after.calendar) == ("v2", "weekday")
+
+
+def test_holiday_and_unavailable_plans():
+    at = datetime.fromisoformat("2030-04-01T08:00+09:00")
+    assert select_day(at, CUTOFF, VERSIONS, {at.date(): "weekend"}).calendar == "weekend"
+    for versions in [{}, {**VERSIONS, "duplicate": VERSIONS["v2"]}]:
+        with pytest.raises(ScheduleUnavailable):
+            select_day(at, CUTOFF, versions, {})
+    with pytest.raises(ScheduleUnavailable):
+        select_day(at, CUTOFF, VERSIONS, {at.date(): None})
