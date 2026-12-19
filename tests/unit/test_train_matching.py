@@ -1,9 +1,15 @@
-from datetime import datetime, timedelta
+import json
+from dataclasses import replace
+from datetime import datetime, time, timedelta
+from pathlib import Path
 
 import pytest
 
 from tojo.collector.observer import observe
 from tojo.collector.schemas import RAILWAY, TRAIN
+from tojo.timetable.calendar import select_day
+from tojo.timetable.matching import Network, match
+from tojo.timetable.plan import Pattern, build_schedule
 
 NOW = datetime.fromisoformat("2030-03-29T08:02:00+09:00")
 ROW = {
@@ -34,3 +40,72 @@ def test_aggregate_unchanged(value):
         assert new.exclusions == old.exclusions
         assert new.rows[0].destination == "B"
         assert new.rows[0].terminus == ("C" if meta == META else None)
+
+
+DATA = json.loads((Path(__file__).parents[1] / "fixtures/timetable/cases.json").read_text())
+DAY = select_day(NOW, time(3), {"v1": (NOW.date(), NOW.date())}, {})
+SCHEDULE = build_schedule(
+    DAY, DATA["stations"], {k: Pattern(*v) for k, v in DATA["services"].items()}
+)
+NET = Network(SCHEDULE, RAILWAY, "Synthetic", tuple(DATA["stations"]), DATA["termini"])
+
+
+def trains(*changes):
+    return observe(TRAIN, [ROW | META | change for change in changes], NOW).rows
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"odpt:trainNumber": "999"},
+        {"odpt:railDirection": "in"},
+        {"odpt:operator": "Other"},
+        {"odpt:destinationStation": "B"},
+        {"odpt:trainTimetable": "unknown"},
+        {"odpt:trainTimetable": None, "odpt:operator": None},
+    ],
+)
+def test_conflicting_or_missing_fields(changes):
+    assert match(NET, trains(changes))[0].status == "unmatched"
+
+
+def test_competing_claims():
+    rows = trains(
+        {},
+        {"owl:sameAs": "two", "odpt:trainTimetable": None},
+        {"owl:sameAs": "three", "odpt:trainNumber": "999"},
+    )
+    results = match(NET, rows)
+    assert [r.status for r in results] == ["ambiguous", "ambiguous", "unmatched"]
+    assert all(r.service is None for r in results)
+
+
+def test_duplicate_plan_and_direct_reference():
+    duplicate = replace(SCHEDULE.services[0], identifier="second")
+    network = replace(NET, schedule=replace(SCHEDULE, services=(*SCHEDULE.services, duplicate)))
+    assert match(network, trains({"odpt:trainTimetable": None}))[0].status == "ambiguous"
+    assert match(network, trains({}))[0].service.identifier == "local"
+
+
+def test_late_after_terminus():
+    late = NOW + timedelta(minutes=10)
+    rows = observe(
+        TRAIN,
+        [
+            ROW
+            | META
+            | {
+                "dc:date": late.isoformat(),
+                "dct:valid": (late + timedelta(minutes=1)).isoformat(),
+                "odpt:delay": 600,
+            }
+        ],
+        late,
+    ).rows
+    assert not SCHEDULE.positions(late)
+    assert match(NET, rows)[0].service.identifier == "local"
+
+
+def test_multiple_references_do_not_fall_back():
+    rows = trains({"odpt:trainTimetable": ["local", "unknown"]})
+    assert match(NET, rows)[0].status == "unmatched"
