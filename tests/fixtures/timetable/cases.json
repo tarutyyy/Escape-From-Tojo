@@ -6,12 +6,27 @@
   "services": {
     "local": ["v1", "weekday", "01", "out", [["A", null, "08:00"], ["B", "08:04", "08:05"], ["C", "08:10", null]]],
     "holiday": ["v1", "weekend", "01", "out", [["A", null, "08:10"], ["B", "08:15", null]]],
+    "express": ["v1", "weekday", "22", "out", [["A", null, "09:00"], ["D", "09:09", null]]],
+    "return": ["v1", "weekday", "23", "in", [["D", null, "09:12"], ["C", "09:17", null]]],
+    "through": ["v1", "weekday", "33", "out", [["A", null, "10:00"], ["B", "10:05", null]]],
+    "revised": ["v2", "weekday", "01", "out", [["A", null, "08:03"], ["B", "08:08", null]]],
     "night": ["v1", "weekday", "99", "in", [["D", null, "23:58"], ["C", "00:06", null]]]
   },
   "cases": [
     ["on_time", "2030-03-29", "2030-03-29T08:02", ["01", "out", "A", "B", 0, null, "C"], "unique", "local", ["A", "B"]],
     ["delay", "2030-03-29", "2030-03-29T08:07", ["01", "out", "A", "B", 300, null, "C"], "unique", "local", ["B", "C"]],
     ["weekend", "2030-03-30", "2030-03-30T08:12", ["01", "out", "A", "B", 0, "holiday", "B"], "unique", "holiday", ["A", "B"]],
-    ["midnight", "2030-03-29", "2030-03-30T00:02", ["99", "in", "D", "C", 0, null, "C"], "unique", "night", ["D", "C"]]
-  ]
+    ["midnight", "2030-03-29", "2030-03-30T00:02", ["99", "in", "D", "C", 0, null, "C"], "unique", "night", ["D", "C"]],
+    ["express_pass", "2030-03-29", "2030-03-29T09:04", ["22", "out", "B", "C", 0, null, "D"], "unique", "express", ["A", "D"]],
+    ["turnback", "2030-03-29", "2030-03-29T09:14", ["23", "in", "D", "C", 0, null, "C"], "unique", "return", ["D", "C"]],
+    ["through", "2030-03-29", "2030-03-29T10:02", ["33", "out", "A", "B", 0, "through", "X"], "unique", "through", ["A", "B"]],
+    ["renumbered", "2030-03-29", "2030-03-29T10:03", ["34", "out", "A", "B", 0, null, "X"], "unmatched", null, null],
+    ["missing_number", "2030-03-29", "2030-03-29T08:02", [null, "out", "A", "B", 0, null, "C"], "unmatched", null, null],
+    ["gap", "2030-03-29", "2030-03-29T08:02", null, "unknown", null, null],
+    ["expired", "2030-03-29", "2030-03-29T08:02", ["01", "out", "A", "B", 0, null, "C"], "unknown", null, null],
+    ["revision", "2030-04-01", "2030-04-01T08:05", ["01", "out", "A", "B", 0, null, "B"], "unique", "revised", ["A", "B"]]
+  ],
+  "termini": {"through": "X"},
+  "received_after_seconds": {"expired": 90},
+  "valid_seconds": 60
 }

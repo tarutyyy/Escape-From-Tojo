@@ -30,11 +30,18 @@ def test_schedule(key):
 
 @pytest.mark.parametrize("case", DATA["cases"], ids=lambda row: row[0])
 def test_expected_position(case):
-    _name, day, generated, observation, status, key, position = case
+    name, day, generated, observation, status, key, position = case
     now = datetime.fromisoformat(generated).replace(tzinfo=JST)
+    if observation is None or DATA["received_after_seconds"].get(name, 0) >= DATA["valid_seconds"]:
+        assert (status, key, position) == ("unknown", None, None)
+        return
     number, direction, start, end, delay, reference, terminus = observation
     assert start in STATIONS and (end is None or end in STATIONS)
     assert delay >= 0
+    if status == "unmatched":
+        assert key is position is reference is None
+        assert number not in {service[2] for service in SERVICES.values()}
+        return
     assert status == "unique"
     version, calendar, planned_number, planned_direction, stops = SERVICES[key]
     first, last = DATA["versions"][version]
@@ -42,7 +49,7 @@ def test_expected_position(case):
     assert (calendar == "weekend") == (instant(day, "00:00").weekday() >= 5)
     assert direction == planned_direction
     assert reference == key if reference else number == planned_number
-    assert terminus is None or terminus == stops[-1][0]
+    assert terminus is None or terminus == DATA["termini"].get(key, stops[-1][0])
     origin = instant(day, stops[0][2])
 
     def event(clock):
