@@ -5,7 +5,7 @@ import pytest
 from tojo.collector.schemas import RAILWAY, Train
 from tojo.timetable.calendar import select_day
 from tojo.timetable.comparison import compare
-from tojo.timetable.impact import Counts, section
+from tojo.timetable.impact import Bounds, Counts, section
 from tojo.timetable.matching import Network
 from tojo.timetable.plan import Pattern, build_schedule
 
@@ -54,8 +54,8 @@ def sample(seconds, *locations):
 
 def test_direction():
     snap = sample(360, ("one", "A", "B"), ("two", "A", "B"), ("back", "D", "C"))
-    assert section(NET, snap, "out", "A", "D") == Counts(2, 2)
-    assert section(NET, snap, "in", "D", "A") == Counts(1, 1)
+    assert section(NET, snap, "out", "A", "D") == Counts(Bounds(2, 2), Bounds(2, 2))
+    assert section(NET, snap, "in", "D", "A") == Counts(Bounds(1, 1), Bounds(1, 1))
     with pytest.raises(ValueError):
         section(NET, snap, "in", "A", "D")
 
@@ -63,3 +63,23 @@ def test_direction():
 def test_no_data_is_not_zero():
     assert section(NET, sample(360), "out", "A", "B") is None
     assert section(NET, sample(360, ("one", "A", "B")), "out", "A", "B") is None
+
+
+def test_boundary_and_accumulation():
+    snap = sample(360, ("one", "A", "B"), ("two", "A", "B"), ("back", "D", "C"))
+    counts = section(NET, snap, "out", "A", "B")
+    assert counts == Counts(Bounds(1, 2), Bounds(2, 2))
+    assert not counts.excess
+    late = sample(660, ("one", "A", "B"), ("two", "A", "B"), ("back", "D", "C"))
+    counts = section(NET, late, "out", "A", "B")
+    assert counts == Counts(Bounds(0, 1), Bounds(2, 2))
+    assert counts.excess
+
+
+def test_skew():
+    snap = sample(360, ("one", "A", "B"), ("two", "A", "B"), ("back", "D", "C"))
+    snap.rows[0].match.train.generated -= timedelta(seconds=5)
+    assert section(NET, snap, "out", "A", "D") is None
+    assert section(NET, snap, "out", "A", "D", max_skew=timedelta(seconds=5)).observed == Bounds(
+        2, 2
+    )

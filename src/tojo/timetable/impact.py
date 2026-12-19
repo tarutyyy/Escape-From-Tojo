@@ -8,9 +8,19 @@ from .matching import Network
 
 
 @dataclass(frozen=True)
+class Bounds:
+    low: int
+    high: int
+
+
+@dataclass(frozen=True)
 class Counts:
-    planned: int
-    observed: int
+    planned: Bounds
+    observed: Bounds
+
+    @property
+    def excess(self) -> bool:
+        return self.observed.low > self.planned.high
 
 
 def _instant(network: Network, snapshot: Snapshot, max_skew: timedelta) -> datetime | None:
@@ -45,7 +55,16 @@ def section(
     if at is None or snapshot.unseen or any(not r.match.service for r in snapshot.rows):
         return None
     plan = network.schedule.positions(at)
-    planned = observed = 0
+
+    def count(groups):
+        low = high = 0
+        for pairs in groups:
+            spans = [(order.index(a), order.index(b)) for a, b in pairs]
+            low += all(left <= a and b <= right for a, b in spans)
+            high += any(a <= right and left <= b for a, b in spans)
+        return Bounds(low, high)
+
+    planned, observed = [], []
     for row in snapshot.rows:
         service = row.match.service
         if service.direction != direction:
@@ -54,10 +73,12 @@ def section(
         a, b = train.station, train.destination or train.station
         if a not in order or b not in order or order.index(a) > order.index(b):
             return None
-        observed += int(left <= order.index(a) and order.index(b) <= right)
-        positions = plan.get(service.identifier, ())
-        if positions and all(
-            left <= order.index(a) and order.index(b) <= right for a, b in positions
+        if not (
+            order.index(service.stops[0].station) <= order.index(a)
+            and order.index(b) <= order.index(service.stops[-1].station)
         ):
-            planned += 1
-    return Counts(planned, observed)
+            return None
+        observed.append(((a, b),))
+        if service.identifier in plan:
+            planned.append(plan[service.identifier])
+    return Counts(count(planned), count(observed))
