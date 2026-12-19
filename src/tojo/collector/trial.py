@@ -11,7 +11,7 @@ import httpx
 from tojo.timetable.calendar import JST, service_day
 
 from .shadow import Shadow
-from .static_plan import download, prepare
+from .static_plan import RequestBlocked, download, prepare
 
 STOP = Path("/tmp/tojo-shadow.stop")
 STATUS = "/tmp/tojo-shadow.sock"
@@ -36,6 +36,7 @@ def start(spec: str, key: str, deadline: datetime):
                 now = datetime.now(JST)
                 return (
                     not done.is_set()
+                    and not worker.blocked.is_set()
                     and not STOP.exists()
                     and now < deadline
                     and service_day(now, cutoff) == day
@@ -69,6 +70,8 @@ def start(spec: str, key: str, deadline: datetime):
                             conn.sendall(json.dumps(report).encode())
                         except OSError:
                             continue
+        except RequestBlocked:
+            worker.blocked.set()
         except Exception:  # noqa: BLE001 - keep errors and request credentials out of logs
             print("shadow setup unavailable", flush=True)
         finally:

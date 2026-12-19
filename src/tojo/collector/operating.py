@@ -39,9 +39,11 @@ def extension(sample, now):
     )
 
 
-def collect(db, client, key, live, *, shadow=None):
+def collect(db, client, key, live, *, shadow=None, acquired=False):
     baseline = live and bool(os.environ.get("TOJO_SHADOW_TRIAL"))
-    repository.acquire(db)
+    if not acquired:
+        repository.acquire(db)
+    blocked = getattr(shadow, "blocked", None)
     anchor = datetime.now(UTC)
     start = monotonic()
     extra = None
@@ -61,15 +63,17 @@ def collect(db, client, key, live, *, shadow=None):
                 previous.pop(endpoint, None)
                 print("skipped", endpoint, scheduled.isoformat(), flush=True)
                 continue
+            if blocked is not None and blocked.is_set():
+                return 78
             attempt = repository.reserve(db, endpoint, scheduled)
             if attempt is None:
                 previous.pop(endpoint, None)
                 continue
-            if not active(datetime.now(UTC), extra):
+            if not active(datetime.now(UTC), extra) or (blocked is not None and blocked.is_set()):
                 db.execute(
                     "UPDATE monitor.attempt SET outcome='interrupted' WHERE id=%s", (attempt,)
                 )
-                return 0
+                return 78 if blocked is not None and blocked.is_set() else 0
             result = fetch(client, endpoint, key)
             sample = observe(endpoint, result.payload, result.finished)
             summary = None
@@ -93,6 +97,8 @@ def collect(db, client, key, live, *, shadow=None):
                     print("shadow disabled", flush=True)
             print(endpoint, result.outcome, result.status, flush=True)
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
+                if blocked is not None:
+                    blocked.set()
                 print("collection blocked; review before restarting", flush=True)
                 return 78
             if result.outcome in ("network_error", "timeout", "http_error"):
@@ -130,14 +136,15 @@ def run(live=False):
             spec = os.environ.get("TOJO_SHADOW_TRIAL") if live else None
             if not spec:
                 return collect(db, client, key, live)
+            repository.acquire(db)
             try:
                 from . import trial
 
                 session = trial.start(spec, key, END)
             except Exception:  # noqa: BLE001 - optional setup must not interrupt collection
-                return collect(db, client, key, live)
+                return collect(db, client, key, live, acquired=True)
             try:
-                return collect(db, client, key, live, shadow=session[0])
+                return collect(db, client, key, live, shadow=session[0], acquired=True)
             finally:
                 trial.stop(session)
     except psycopg.Error:

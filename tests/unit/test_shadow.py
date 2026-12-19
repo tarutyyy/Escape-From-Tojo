@@ -308,3 +308,14 @@ def test_trial_notice_baseline(body, expected):
     assert baseline[:6] == normal[:6] and baseline[7] == normal[7]
     if "可能性" in body:
         assert normal[6] == "予告"
+
+
+def test_static_block_stops_next_request(monkeypatch):
+    monkeypatch.setattr(op, "active", lambda *args: True)
+    monkeypatch.setattr(op.repository, "acquire", lambda db: None)
+    worker = Shadow()
+    try:
+        worker.blocked.set()
+        assert op.collect(None, None, "demo", True, shadow=worker) == 78
+    finally:
+        worker.close()

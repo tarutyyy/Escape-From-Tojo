@@ -16,6 +16,10 @@ CALENDARS = {"weekday": "odpt.Calendar:Weekday", "weekend": "odpt.Calendar:Satur
 DIRECTIONS = {"odpt.RailDirection:Outbound": "out", "odpt.RailDirection:Inbound": "in"}
 
 
+class RequestBlocked(ScheduleUnavailable):
+    """A provider stop signal applies to both static and dynamic requests."""
+
+
 def download(client: httpx.Client, key: str, calendar: str, allowed):
     def get(kind, params):
         if not allowed():
@@ -25,14 +29,16 @@ def download(client: httpx.Client, key: str, calendar: str, allowed):
             params={**params, "acl:consumerKey": key},
         )
         if (
-            response.status_code != 200
-            or response.headers.get("retry-after")
+            response.status_code in (401, 403, 429)
+            or response.headers.get("retry-after", "0") != "0"
             or any(
                 name.startswith("x-ratelimit-remaining") and value == "0"
                 for name, value in response.headers.items()
             )
         ):
-            raise ScheduleUnavailable("static request blocked")
+            raise RequestBlocked("static request blocked")
+        if response.status_code != 200:
+            raise ScheduleUnavailable("static request failed")
         rows = response.json()
         if not isinstance(rows, list) or not 0 < len(rows) < 1000:
             raise ScheduleUnavailable("empty or potentially truncated response")

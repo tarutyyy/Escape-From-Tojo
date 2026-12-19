@@ -2,7 +2,7 @@
 
 from collections import Counter, deque
 from datetime import UTC, datetime
-from threading import Condition, Thread
+from threading import Condition, Event, Thread
 
 from tojo.timetable.calendar import JST
 from tojo.timetable.comparison import compare
@@ -20,6 +20,7 @@ class Shadow:
         self.condition = Condition()
         self.network = None
         self.closed = False
+        self.blocked = Event()
         self.counts = Counter()
         self.groups = Counter()
         self.generation = 0
