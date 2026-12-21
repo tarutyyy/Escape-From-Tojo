@@ -1,7 +1,9 @@
 """Optional, one-day trial. No data files, logs of records or HTTP retries."""
 
 import json
+import os
 import socket
+import stat
 from datetime import datetime, time
 from pathlib import Path
 from threading import Event, Thread
@@ -13,8 +15,33 @@ from tojo.timetable.calendar import JST, service_day
 from .shadow import Shadow
 from .static_plan import RequestBlocked, download, prepare
 
-STOP = Path("/tmp/tojo-shadow.stop")
-STATUS = "/tmp/tojo-shadow.sock"
+# A directory only this user can write, so other local users cannot stop or block the trial.
+RUNTIME = Path(f"/tmp/tojo-shadow-{os.getuid()}")
+STOP = RUNTIME / "stop"
+STATUS = str(RUNTIME / "status.sock")
+
+
+def _private(directory: Path):
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise OSError("unsafe runtime directory")
+
+
+def _clear_stale(path: str):
+    """Remove a socket left by a killed process. Refuse anything else or a live listener."""
+    if not os.path.lexists(path):
+        return
+    if not stat.S_ISSOCK(os.lstat(path).st_mode):
+        raise OSError("unexpected status path")
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(0.5)
+        try:
+            probe.connect(path)
+        except (ConnectionRefusedError, FileNotFoundError):
+            Path(path).unlink(missing_ok=True)
+            return
+    raise OSError("status socket in use")
 
 
 def start(spec: str, key: str, deadline: datetime):
@@ -26,6 +53,7 @@ def start(spec: str, key: str, deadline: datetime):
     def supervise():
         bound = False
         try:
+            _private(Path(STATUS).parent)
             config = json.loads(spec)
             cutoff = time.fromisoformat(config["cutoff"])
             day = service_day(datetime.now(JST), cutoff)
@@ -47,6 +75,7 @@ def start(spec: str, key: str, deadline: datetime):
             network = prepare(rail, rows, day, config["calendar"], cutoff)
             if network.schedule.plan.version != config["version"] or not allowed():
                 return
+            _clear_stale(STATUS)
             with socket.socket(socket.AF_UNIX) as server:
                 server.bind(STATUS)
                 bound = True

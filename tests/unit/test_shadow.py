@@ -341,3 +341,23 @@ def test_departure_only_intermediate_stops():
     assert middle.arrival == middle.departure == NOW.replace(hour=8, minute=3)
     assert network.schedule.positions(NOW) == {"one": (("A", "B"),)}
 
+
+def test_stale_status_socket_is_replaced(tmp_path):
+    path = str(tmp_path / "status")
+    stale = socket.socket(socket.AF_UNIX)
+    stale.bind(path)
+    stale.close()
+    trial._clear_stale(path)
+    assert not (tmp_path / "status").exists()
+    (tmp_path / "status").write_text("")
+    with pytest.raises(OSError):
+        trial._clear_stale(path)
+
+
+def test_runtime_directory_must_be_private(tmp_path):
+    directory = tmp_path / "runtime"
+    trial._private(directory)
+    assert directory.stat().st_mode & 0o777 == 0o700
+    directory.chmod(0o777)
+    with pytest.raises(OSError):
+        trial._private(directory)
