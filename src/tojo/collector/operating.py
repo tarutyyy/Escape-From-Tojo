@@ -13,6 +13,7 @@ from . import repository
 from .client import fetch
 from .config import LiveSettings
 from .demo import simulation
+from .detector import Detector
 from .observer import observe
 from .schemas import INFO, TRAIN
 from .status import service_record
@@ -56,6 +57,17 @@ def trial_day(spec, now):
         return True
 
 
+def report(detection):
+    """Log counts only; train identifiers are never printed."""
+    active, started, cleared, delay, latency = detection
+    if started or cleared:
+        print(
+            f"detect delayed={active} new={started} cleared={cleared} "
+            f"max_delay_s={delay} latency_s={latency}",
+            flush=True,
+        )
+
+
 def collect(db, client, key, live, *, shadow=None, acquired=False):
     spec = os.environ.get("TOJO_SHADOW_TRIAL") if live else None
     if not acquired:
@@ -65,6 +77,7 @@ def collect(db, client, key, live, *, shadow=None, acquired=False):
     start = monotonic()
     extra = None
     previous = {}
+    detector = Detector()
     cycle = failures = 0
     while True:
         for offset, endpoint in PLAN:
@@ -78,6 +91,7 @@ def collect(db, client, key, live, *, shadow=None, acquired=False):
             scheduled = anchor + timedelta(seconds=tick)
             if monotonic() - start - tick > 2:
                 previous.pop(endpoint, None)
+                detector.gap()
                 print("skipped", endpoint, scheduled.isoformat(), flush=True)
                 continue
             if blocked is not None and blocked.is_set():
@@ -85,6 +99,7 @@ def collect(db, client, key, live, *, shadow=None, acquired=False):
             attempt = repository.reserve(db, endpoint, scheduled)
             if attempt is None:
                 previous.pop(endpoint, None)
+                detector.gap()
                 continue
             if not active(datetime.now(UTC), extra) or (blocked is not None and blocked.is_set()):
                 db.execute(
@@ -104,7 +119,14 @@ def collect(db, client, key, live, *, shadow=None, acquired=False):
                 if result.outcome in ("ok", "empty")
                 else None
             )
-            repository.finish(db, attempt, result, summary, service)
+            detection = None
+            if endpoint == TRAIN:
+                if result.outcome in ("ok", "empty"):
+                    events = detector.update(sample.rows, result.finished)
+                    detection = detector.summary(events)
+                else:
+                    detector.gap()
+            repository.finish(db, attempt, result, summary, service, detection)
             if not live:
                 previous[endpoint] = sample.fingerprint()
             if endpoint == TRAIN and sample.rows:
@@ -116,6 +138,8 @@ def collect(db, client, key, live, *, shadow=None, acquired=False):
                     shadow = None
                     print("shadow disabled", flush=True)
             print(endpoint, result.outcome, result.status, flush=True)
+            if detection:
+                report(detection)
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
                 if blocked is not None:
                     blocked.set()

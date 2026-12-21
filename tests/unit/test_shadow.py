@@ -131,9 +131,14 @@ def test_same_writes_and_requests(monkeypatch):
     monkeypatch.setattr(op.repository, "acquire", lambda db: None)
     monkeypatch.setattr(op.repository, "reserve", lambda db, ep, t: 1)
 
-    def finish(db, attempt, result, summary, service):
+    def finish(db, attempt, result, summary, service, detection=None):
         writes.append(
-            (result.outcome, summary, (*service[:-1], service[-1].obj) if service else None)
+            (
+                result.outcome,
+                summary,
+                (*service[:-1], service[-1].obj) if service else None,
+                detection,
+            )
         )
 
     def fetch(client, endpoint, key):
