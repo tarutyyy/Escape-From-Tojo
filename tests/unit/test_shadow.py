@@ -361,3 +361,13 @@ def test_runtime_directory_must_be_private(tmp_path):
     directory.chmod(0o777)
     with pytest.raises(OSError):
         trial._private(directory)
+
+
+def test_trial_labels_only_on_configured_day():
+    spec = json.dumps({"day": "2030-03-29", "cutoff": "03:00"})
+    assert op.trial_day(spec, NOW)
+    assert op.trial_day(spec, NOW.replace(day=30, hour=2, minute=59))
+    assert not op.trial_day(spec, NOW.replace(day=30, hour=3))
+    assert not op.trial_day(spec, NOW - timedelta(days=1))
+    assert not op.trial_day("", NOW)
+    assert op.trial_day("{", NOW)

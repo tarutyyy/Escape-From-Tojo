@@ -1,5 +1,6 @@
 """JST service window and staggered polling for the systemd job."""
 
+import json
 import os
 from datetime import UTC, datetime, time, timedelta, timezone
 from time import monotonic, sleep
@@ -39,8 +40,24 @@ def extension(sample, now):
     )
 
 
+def trial_day(spec, now):
+    """Keep the pre-trial labels on the configured operating day only.
+
+    A setting left in place must not change other days. An unreadable setting keeps them.
+    """
+    if not spec:
+        return False
+    from tojo.timetable.calendar import service_day
+
+    try:
+        config = json.loads(spec)
+        return config["day"] == service_day(now, time.fromisoformat(config["cutoff"])).isoformat()
+    except (ValueError, KeyError, TypeError):
+        return True
+
+
 def collect(db, client, key, live, *, shadow=None, acquired=False):
-    baseline = live and bool(os.environ.get("TOJO_SHADOW_TRIAL"))
+    spec = os.environ.get("TOJO_SHADOW_TRIAL") if live else None
     if not acquired:
         repository.acquire(db)
     blocked = getattr(shadow, "blocked", None)
@@ -80,7 +97,10 @@ def collect(db, client, key, live, *, shadow=None, acquired=False):
             if not live and result.outcome in ("ok", "empty"):
                 summary = sample.summary(previous.get(endpoint))
             service = (
-                (*service_record(endpoint, sample, baseline=baseline), Jsonb(sample.exclusions))
+                (
+                    *service_record(endpoint, sample, baseline=trial_day(spec, result.finished)),
+                    Jsonb(sample.exclusions),
+                )
                 if result.outcome in ("ok", "empty")
                 else None
             )
