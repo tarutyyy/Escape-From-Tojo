@@ -11,6 +11,7 @@ from . import repository
 from .client import fetch
 from .config import LiveSettings
 from .demo import simulation
+from .detector import Detector
 from .observer import observe
 from .schemas import INFO, TRAIN
 from .status import service_record
@@ -38,12 +39,27 @@ def extension(sample, now):
     )
 
 
+def report(detector, events):
+    """Log counts only; train identifiers are never printed."""
+    if not events:
+        return
+    new = [e for e in events if e.kind == "delayed"]
+    cleared = len(events) - len(new)
+    latency = max((e.latency for e in new), default=0)
+    print(
+        f"detect delayed={detector.delayed} new={len(new)} cleared={cleared} "
+        f"max_delay_s={max(e.delay for e in events)} latency_s={latency:.0f}",
+        flush=True,
+    )
+
+
 def collect(db, client, key, live):
     repository.acquire(db)
     anchor = datetime.now(UTC)
     start = monotonic()
     extra = None
     previous = {}
+    detector = Detector()
     cycle = failures = 0
     while True:
         for offset, endpoint in PLAN:
@@ -57,11 +73,13 @@ def collect(db, client, key, live):
             scheduled = anchor + timedelta(seconds=tick)
             if monotonic() - start - tick > 2:
                 previous.pop(endpoint, None)
+                detector.gap()
                 print("skipped", endpoint, scheduled.isoformat(), flush=True)
                 continue
             attempt = repository.reserve(db, endpoint, scheduled)
             if attempt is None:
                 previous.pop(endpoint, None)
+                detector.gap()
                 continue
             if not active(datetime.now(UTC), extra):
                 db.execute(
@@ -84,6 +102,11 @@ def collect(db, client, key, live):
             if endpoint == TRAIN and sample.rows:
                 extra = extension(sample, result.finished)
             print(endpoint, result.outcome, result.status, flush=True)
+            if endpoint == TRAIN:
+                if result.outcome in ("ok", "empty"):
+                    report(detector, detector.update(sample.rows, result.finished))
+                else:
+                    detector.gap()
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
                 print("collection blocked; review before restarting", flush=True)
                 return 78
