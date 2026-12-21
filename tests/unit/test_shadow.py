@@ -319,3 +319,25 @@ def test_static_block_stops_next_request(monkeypatch):
         assert op.collect(None, None, "demo", True, shadow=worker) == 78
     finally:
         worker.close()
+
+
+def test_departure_only_intermediate_stops():
+    rail = RAIL | {
+        "odpt:stationOrder": [
+            {"odpt:index": i, "odpt:station": s} for i, s in enumerate(("A", "B", "C"), 1)
+        ]
+    }
+    plan = PLAN | {
+        "odpt:destinationStation": ["C"],
+        "odpt:trainTimetableObject": [
+            {"odpt:departureStation": "A", "odpt:departureTime": "08:00"},
+            {"odpt:departureStation": "B", "odpt:departureTime": "08:03"},
+            {"odpt:arrivalStation": "C", "odpt:arrivalTime": "08:06"},
+        ],
+    }
+    network = prepare(rail, [plan], NOW.date(), "weekday", time(3))
+    (service,) = network.schedule.services
+    middle = service.stops[1]
+    assert middle.arrival == middle.departure == NOW.replace(hour=8, minute=3)
+    assert network.schedule.positions(NOW) == {"one": (("A", "B"),)}
+

@@ -75,19 +75,21 @@ def prepare(railway, rows, day: date, calendar: str, cutoff: time) -> Network:
             or row["odpt:calendar"] != CALENDARS[calendar]
         ):
             raise ScheduleUnavailable("inconsistent timetable")
+        events = row["odpt:trainTimetableObject"]
         stops = []
-        for event in row["odpt:trainTimetableObject"]:
+        for index, event in enumerate(events):
             arrival = event.get("odpt:arrivalStation")
             departure = event.get("odpt:departureStation")
             if arrival and departure and arrival != departure:
                 raise ScheduleUnavailable("station mismatch")
-            stops.append(
-                (
-                    arrival or departure,
-                    event.get("odpt:arrivalTime"),
-                    event.get("odpt:departureTime"),
-                )
-            )
+            arrives = event.get("odpt:arrivalTime")
+            departs = event.get("odpt:departureTime")
+            # ODPT usually lists intermediate stops with a departure only: treat it as no dwell.
+            if index and arrives is None:
+                arrives = departs
+            if index < len(events) - 1 and departs is None:
+                departs = arrives
+            stops.append((arrival or departure, arrives, departs))
         (terminus,) = row["odpt:destinationStation"]
         termini[key] = terminus
         services[key] = (row["odpt:trainNumber"], directions[row["odpt:railDirection"]], stops)
