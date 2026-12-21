@@ -25,7 +25,7 @@ def reserve(db, endpoint, scheduled):
     return row[0] if row else None
 
 
-def finish(db, attempt, result, summary, service=None):
+def finish(db, attempt, result, summary, service=None, detection=None):
     with db.transaction():
         updated = db.execute(
             """UPDATE monitor.attempt SET finished_at=%s, elapsed_ms=%s,
@@ -56,4 +56,11 @@ def finish(db, attempt, result, summary, service=None):
                 (attempt_id,usable,excluded,generated_at,valid_until,delayed,max_delay_s,
                  announcement,signature,exclusion_counts) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (attempt, *service),
+            )
+        if detection is not None:
+            db.execute(
+                """INSERT INTO observation.detection
+                (attempt_id,active,started,cleared,max_delay_s,latency_s)
+                VALUES (%s,%s,%s,%s,%s,%s)""",
+                (attempt, *detection),
             )

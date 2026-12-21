@@ -11,6 +11,7 @@ from . import repository
 from .client import fetch
 from .config import LiveSettings
 from .demo import simulation
+from .detector import Detector
 from .observer import observe
 from .schemas import INFO, TRAIN
 from .status import service_record
@@ -38,12 +39,24 @@ def extension(sample, now):
     )
 
 
+def report(detection):
+    """Log counts only; train identifiers are never printed."""
+    active, started, cleared, delay, latency = detection
+    if started or cleared:
+        print(
+            f"detect delayed={active} new={started} cleared={cleared} "
+            f"max_delay_s={delay} latency_s={latency}",
+            flush=True,
+        )
+
+
 def collect(db, client, key, live):
     repository.acquire(db)
     anchor = datetime.now(UTC)
     start = monotonic()
     extra = None
     previous = {}
+    detector = Detector()
     cycle = failures = 0
     while True:
         for offset, endpoint in PLAN:
@@ -57,11 +70,13 @@ def collect(db, client, key, live):
             scheduled = anchor + timedelta(seconds=tick)
             if monotonic() - start - tick > 2:
                 previous.pop(endpoint, None)
+                detector.gap()
                 print("skipped", endpoint, scheduled.isoformat(), flush=True)
                 continue
             attempt = repository.reserve(db, endpoint, scheduled)
             if attempt is None:
                 previous.pop(endpoint, None)
+                detector.gap()
                 continue
             if not active(datetime.now(UTC), extra):
                 db.execute(
@@ -78,12 +93,21 @@ def collect(db, client, key, live):
                 if result.outcome in ("ok", "empty")
                 else None
             )
-            repository.finish(db, attempt, result, summary, service)
+            detection = None
+            if endpoint == TRAIN:
+                if result.outcome in ("ok", "empty"):
+                    events = detector.update(sample.rows, result.finished)
+                    detection = detector.summary(events)
+                else:
+                    detector.gap()
+            repository.finish(db, attempt, result, summary, service, detection)
             if not live:
                 previous[endpoint] = sample.fingerprint()
             if endpoint == TRAIN and sample.rows:
                 extra = extension(sample, result.finished)
             print(endpoint, result.outcome, result.status, flush=True)
+            if detection:
+                report(detection)
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
                 print("collection blocked; review before restarting", flush=True)
                 return 78
