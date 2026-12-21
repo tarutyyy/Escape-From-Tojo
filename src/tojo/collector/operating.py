@@ -1,5 +1,7 @@
 """JST service window and staggered polling for the systemd job."""
 
+import json
+import os
 from datetime import UTC, datetime, time, timedelta, timezone
 from time import monotonic, sleep
 
@@ -39,6 +41,22 @@ def extension(sample, now):
     )
 
 
+def trial_day(spec, now):
+    """Keep the pre-trial labels on the configured operating day only.
+
+    A setting left in place must not change other days. An unreadable setting keeps them.
+    """
+    if not spec:
+        return False
+    from tojo.timetable.calendar import service_day
+
+    try:
+        config = json.loads(spec)
+        return config["day"] == service_day(now, time.fromisoformat(config["cutoff"])).isoformat()
+    except (ValueError, KeyError, TypeError):
+        return True
+
+
 def report(detection):
     """Log counts only; train identifiers are never printed."""
     active, started, cleared, delay, latency = detection
@@ -50,8 +68,11 @@ def report(detection):
         )
 
 
-def collect(db, client, key, live):
-    repository.acquire(db)
+def collect(db, client, key, live, *, shadow=None, acquired=False):
+    spec = os.environ.get("TOJO_SHADOW_TRIAL") if live else None
+    if not acquired:
+        repository.acquire(db)
+    blocked = getattr(shadow, "blocked", None)
     anchor = datetime.now(UTC)
     start = monotonic()
     extra = None
@@ -73,23 +94,28 @@ def collect(db, client, key, live):
                 detector.gap()
                 print("skipped", endpoint, scheduled.isoformat(), flush=True)
                 continue
+            if blocked is not None and blocked.is_set():
+                return 78
             attempt = repository.reserve(db, endpoint, scheduled)
             if attempt is None:
                 previous.pop(endpoint, None)
                 detector.gap()
                 continue
-            if not active(datetime.now(UTC), extra):
+            if not active(datetime.now(UTC), extra) or (blocked is not None and blocked.is_set()):
                 db.execute(
                     "UPDATE monitor.attempt SET outcome='interrupted' WHERE id=%s", (attempt,)
                 )
-                return 0
+                return 78 if blocked is not None and blocked.is_set() else 0
             result = fetch(client, endpoint, key)
             sample = observe(endpoint, result.payload, result.finished)
             summary = None
             if not live and result.outcome in ("ok", "empty"):
                 summary = sample.summary(previous.get(endpoint))
             service = (
-                (*service_record(endpoint, sample), Jsonb(sample.exclusions))
+                (
+                    *service_record(endpoint, sample, baseline=trial_day(spec, result.finished)),
+                    Jsonb(sample.exclusions),
+                )
                 if result.outcome in ("ok", "empty")
                 else None
             )
@@ -105,10 +131,18 @@ def collect(db, client, key, live):
                 previous[endpoint] = sample.fingerprint()
             if endpoint == TRAIN and sample.rows:
                 extra = extension(sample, result.finished)
+            if shadow is not None and endpoint == TRAIN:
+                try:
+                    shadow.submit(result.finished, sample.rows)
+                except Exception:  # noqa: BLE001 - isolate comparison failures without logging payloads
+                    shadow = None
+                    print("shadow disabled", flush=True)
             print(endpoint, result.outcome, result.status, flush=True)
             if detection:
                 report(detection)
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
+                if blocked is not None:
+                    blocked.set()
                 print("collection blocked; review before restarting", flush=True)
                 return 78
             if result.outcome in ("network_error", "timeout", "http_error"):
@@ -143,7 +177,20 @@ def run(live=False):
                 transport=None if live else simulation(), timeout=5, trust_env=False
             ) as client,
         ):
-            return collect(db, client, key, live)
+            spec = os.environ.get("TOJO_SHADOW_TRIAL") if live else None
+            if not spec:
+                return collect(db, client, key, live)
+            repository.acquire(db)
+            try:
+                from . import trial
+
+                session = trial.start(spec, key, END)
+            except Exception:  # noqa: BLE001 - optional setup must not interrupt collection
+                return collect(db, client, key, live, acquired=True)
+            try:
+                return collect(db, client, key, live, shadow=session[0], acquired=True)
+            finally:
+                trial.stop(session)
     except psycopg.Error:
         print("database unavailable or write failed")
         return 1
