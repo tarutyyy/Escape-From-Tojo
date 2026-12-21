@@ -88,3 +88,13 @@ def test_rule_validation():
         Rule(enter=100, leave=200)
     with pytest.raises(ValueError):
         Rule(confirm=0)
+
+
+def test_summary_counts_for_storage():
+    d = Detector()
+    assert d.summary(feed(d, 0, 0)) == (0, 0, 0, None, None)
+    feed(d, 420, 15)
+    events = feed(d, 450, 30)
+    assert d.summary(events) == (1, 1, 0, 450, 15.0)
+    assert d.summary(feed(d, 460, 45)) == (1, 0, 0, 460, None)
+    assert d.summary(feed(d, 10, 60)) == (0, 0, 1, None, None)

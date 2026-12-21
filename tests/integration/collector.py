@@ -44,3 +44,14 @@ with repository.connect() as db:
         poll(client, TRAIN, "demo", db, now + timedelta(seconds=2), previous)
         assert previous[TRAIN] is None
 print("collector DB checks passed")
+
+with repository.connect() as db:
+    repository.acquire(db)
+    attempt = repository.reserve(db, TRAIN, now + timedelta(seconds=3))
+    repository.finish(db, attempt, Result("ok", now, 0, 200), None, None, (2, 1, 0, 420, 15.0))
+    row = db.execute(
+        "SELECT active,started,max_delay_s,latency_s FROM observation.detection WHERE attempt_id=%s",
+        (attempt,),
+    ).fetchone()
+    assert row == (2, 1, 420, 15.0), row
+print("detection DB write passed")

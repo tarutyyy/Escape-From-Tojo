@@ -59,7 +59,7 @@ def test_stop_and_no_live_summary(monkeypatch, code):
     monkeypatch.setattr(op.repository, "acquire", lambda db: None)
     monkeypatch.setattr(op.repository, "reserve", lambda db, ep, t: 1)
 
-    def finish(db, attempt, result, summary, service):
+    def finish(db, attempt, result, summary, service, detection):
         assert summary is None
 
     monkeypatch.setattr(op.repository, "finish", finish)

@@ -39,18 +39,15 @@ def extension(sample, now):
     )
 
 
-def report(detector, events):
+def report(detection):
     """Log counts only; train identifiers are never printed."""
-    if not events:
-        return
-    new = [e for e in events if e.kind == "delayed"]
-    cleared = len(events) - len(new)
-    latency = max((e.latency for e in new), default=0)
-    print(
-        f"detect delayed={detector.delayed} new={len(new)} cleared={cleared} "
-        f"max_delay_s={max(e.delay for e in events)} latency_s={latency:.0f}",
-        flush=True,
-    )
+    active, started, cleared, delay, latency = detection
+    if started or cleared:
+        print(
+            f"detect delayed={active} new={started} cleared={cleared} "
+            f"max_delay_s={delay} latency_s={latency}",
+            flush=True,
+        )
 
 
 def collect(db, client, key, live):
@@ -96,17 +93,21 @@ def collect(db, client, key, live):
                 if result.outcome in ("ok", "empty")
                 else None
             )
-            repository.finish(db, attempt, result, summary, service)
+            detection = None
+            if endpoint == TRAIN:
+                if result.outcome in ("ok", "empty"):
+                    events = detector.update(sample.rows, result.finished)
+                    detection = detector.summary(events)
+                else:
+                    detector.gap()
+            repository.finish(db, attempt, result, summary, service, detection)
             if not live:
                 previous[endpoint] = sample.fingerprint()
             if endpoint == TRAIN and sample.rows:
                 extra = extension(sample, result.finished)
             print(endpoint, result.outcome, result.status, flush=True)
-            if endpoint == TRAIN:
-                if result.outcome in ("ok", "empty"):
-                    report(detector, detector.update(sample.rows, result.finished))
-                else:
-                    detector.gap()
+            if detection:
+                report(detection)
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
                 print("collection blocked; review before restarting", flush=True)
                 return 78

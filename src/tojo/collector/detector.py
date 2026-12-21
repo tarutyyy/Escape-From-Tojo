@@ -39,6 +39,7 @@ class _Track:
     streak: int = 0
     first: datetime | None = None  # generation time of the first crossing
     last: datetime | None = None
+    delay: int = 0
 
 
 @dataclass
@@ -56,6 +57,7 @@ class Detector:
             if track.last is not None and row.generated <= track.last:
                 continue  # same or older data: neither confirms nor clears
             track.last = row.generated
+            track.delay = row.delay
             event = self._step(track, row, received)
             if event:
                 events.append(event)
@@ -95,3 +97,15 @@ class Detector:
     @property
     def delayed(self) -> int:
         return sum(track.active for track in self.tracks.values())
+
+    def summary(self, events: list[Event]):
+        """Counts for storage: (active, started, cleared, max active delay, max latency)."""
+        new = [e for e in events if e.kind == "delayed"]
+        delays = [t.delay for t in self.tracks.values() if t.active]
+        return (
+            len(delays),
+            len(new),
+            len(events) - len(new),
+            max(delays, default=None),
+            max((e.latency for e in new), default=None),
+        )
