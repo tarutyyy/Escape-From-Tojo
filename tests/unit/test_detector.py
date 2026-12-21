@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tojo.collector.detector import Detector, Rule
+from tojo.collector.detector import BINS, Detector, Rule, bins
 from tojo.collector.schemas import RAILWAY, Train
 
 T0 = datetime(2026, 12, 21, 8, 0, tzinfo=UTC)
@@ -98,3 +98,10 @@ def test_summary_counts_for_storage():
     assert d.summary(events) == (1, 1, 0, 450, 15.0)
     assert d.summary(feed(d, 460, 45)) == (1, 0, 0, 460, None)
     assert d.summary(feed(d, 10, 60)) == (0, 0, 1, None, None)
+
+
+def test_bins_are_cumulative_counts():
+    rows = [train(str(i), delay, 0) for i, delay in enumerate((0, 59, 60, 300, 899, 900, 1200))]
+    assert bins(rows) == [5, 4, 4, 4, 3, 3, 2]
+    assert len(bins(rows)) == len(BINS)
+    assert bins([]) == [0] * len(BINS)

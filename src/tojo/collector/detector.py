@@ -11,6 +11,13 @@ from datetime import datetime
 
 from .schemas import Train
 
+BINS = (60, 120, 180, 300, 420, 600, 900)  # seconds; matches db/migrations/0007
+
+
+def bins(rows: list[Train]) -> list[int]:
+    """Trains delayed by at least each threshold, for re-evaluating thresholds offline."""
+    return [sum(row.delay >= limit for row in rows) for limit in BINS]
+
 
 @dataclass(frozen=True)
 class Rule:
