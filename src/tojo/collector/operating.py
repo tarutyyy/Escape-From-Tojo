@@ -11,7 +11,7 @@ from . import repository
 from .client import fetch
 from .config import LiveSettings
 from .demo import simulation
-from .detector import Detector
+from .detector import Detector, bins
 from .observer import observe
 from .schemas import INFO, TRAIN
 from .status import service_record
@@ -41,7 +41,7 @@ def extension(sample, now):
 
 def report(detection):
     """Log counts only; train identifiers are never printed."""
-    active, started, cleared, delay, latency = detection
+    active, started, cleared, delay, latency, _ = detection
     if started or cleared:
         print(
             f"detect delayed={active} new={started} cleared={cleared} "
@@ -97,7 +97,7 @@ def collect(db, client, key, live):
             if endpoint == TRAIN:
                 if result.outcome in ("ok", "empty"):
                     events = detector.update(sample.rows, result.finished)
-                    detection = detector.summary(events)
+                    detection = (*detector.summary(events), bins(sample.rows))
                 else:
                     detector.gap()
             repository.finish(db, attempt, result, summary, service, detection)

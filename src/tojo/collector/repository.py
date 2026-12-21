@@ -60,7 +60,7 @@ def finish(db, attempt, result, summary, service=None, detection=None):
         if detection is not None:
             db.execute(
                 """INSERT INTO observation.detection
-                (attempt_id,active,started,cleared,max_delay_s,latency_s)
-                VALUES (%s,%s,%s,%s,%s,%s)""",
+                (attempt_id,active,started,cleared,max_delay_s,latency_s,delay_bins)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)""",
                 (attempt, *detection),
             )
