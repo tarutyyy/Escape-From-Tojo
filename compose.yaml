@@ -42,6 +42,7 @@ services:
       PGUSER: tojo_collector
       PGDATABASE: tojo_${TOJO_MODE:?}
       PGPASSWORD: ${TOJO_COLLECTOR_PASSWORD:?}
+      TOJO_DISCORD_WEBHOOK_URL: ${TOJO_DISCORD_WEBHOOK_URL:-}
     command: ["python", "-m", "tojo.collector"]
   site:
     profiles: ["site"]

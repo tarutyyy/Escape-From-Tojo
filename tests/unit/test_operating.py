@@ -73,3 +73,26 @@ def test_stop_and_no_live_summary(monkeypatch, code):
     assert calls == (
         [("Train", 0), ("TrainInformation", 7.5), ("Train", 15)] if code == 200 else [("Train", 0)]
     )
+
+
+def test_detection_reaches_notifier(monkeypatch):
+    clock = [0.0]
+    updates = []
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return at(1, 59).replace(second=30) + timedelta(seconds=clock[0])
+
+    monkeypatch.setattr(op, "datetime", Clock)
+    monkeypatch.setattr(op, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(op, "sleep", lambda dt: clock.__setitem__(0, clock[0] + dt))
+    monkeypatch.setattr(op.repository, "acquire", lambda db: None)
+    monkeypatch.setattr(op.repository, "reserve", lambda db, ep, t: 1)
+    monkeypatch.setattr(op.repository, "finish", lambda *args: None)
+    monkeypatch.setattr(
+        op, "fetch", lambda client, ep, key: Result("empty", Clock.now(UTC), 1, 200)
+    )
+    notifier = SimpleNamespace(update=lambda *args: updates.append(args), gap=lambda: None)
+    assert op.collect(None, None, "fake", True, notifier) == 0
+    assert [args[:2] for args in updates] == [(0, None), (0, None)]
