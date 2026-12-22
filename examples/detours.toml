@@ -1,0 +1,20 @@
+# 迂回比較の入力例。所要時間はすべて仮の値で、時刻表で確認していません。
+# リポジトリ直下の detours.toml にコピーして、自分の区間の値に書き換えてください。
+margin_minutes = 10
+
+[[trips]]
+origin = "川越"
+destination = "池袋"
+tojo_minutes = 35
+detours = [
+  { name = "JR川越線・埼京線（大宮経由）", minutes = 60 },
+  { name = "西武新宿線（本川越まで徒歩、高田馬場経由）", minutes = 80 },
+]
+
+[[trips]]
+origin = "朝霞台"
+destination = "池袋"
+tojo_minutes = 20
+detours = [
+  { name = "JR武蔵野線・埼京線（北朝霞、武蔵浦和経由）", minutes = 40 },
+]

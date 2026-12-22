@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 /data/
+/detours.toml
 .direnv/
 .venv/
 __pycache__/
