@@ -1,6 +1,6 @@
 """Opt-in Discord notification of line-level delay changes.
 
-One message when the first train is detected as delayed, one when no train has been
+One message when the line crosses the alert threshold, one when no train has been
 delayed for ``HOLD``. Messages carry counts only, never train identifiers. Sending runs
 on its own thread so a slow or failing webhook cannot delay polling.
 """
@@ -20,14 +20,15 @@ HOLD = timedelta(minutes=5)  # quiet time before announcing recovery, to avoid f
 class LineAlert:
     """Turn per-poll detection counts into at most one message per state change."""
 
-    def __init__(self):
+    def __init__(self, single_seconds: int = 360):
+        self.single_seconds = single_seconds
         self.alerting = False
         self.clear_since = None
 
     def update(self, active: int, max_delay: int | None, at: datetime) -> str | None:
         if active:
             self.clear_since = None
-            if self.alerting:
+            if self.alerting or (active < 2 and (max_delay or 0) < self.single_seconds):
                 return None
             self.alerting = True
             return f"東上線で遅延を検知しました（{active}本、最大約{max_delay // 60}分）"
@@ -92,14 +93,31 @@ class Discord:
 class Notifier:
     def __init__(self, sender):
         self.sender = sender
-        self.alert = LineAlert()
+        self.primary = LineAlert(360)
+        self.shadow = LineAlert(420)
+        self.started = None
 
     def update(self, active: int, max_delay: int | None, at: datetime):
-        if message := self.alert.update(active, max_delay, at):
-            self.sender.send(message)
+        # Both rules share the same recovery condition. A shadow episode
+        # therefore always belongs to the current primary episode.
+        for rule in (self.primary, self.shadow):
+            message = rule.update(active, max_delay, at)
+            if not message:
+                continue
+            if rule is self.primary and rule.alerting:
+                self.started = at
+            event = "start" if rule.alerting else "clear"
+            print(
+                f"alert_compare {self.started.isoformat()} {rule.single_seconds} "
+                f"{event} {at.isoformat()} {active} {max_delay or 0}",
+                flush=True,
+            )
+            if rule is self.primary:
+                self.sender.send(message)
 
     def gap(self):
-        self.alert.gap()
+        self.primary.gap()
+        self.shadow.gap()
 
     def close(self):
         self.sender.close()
