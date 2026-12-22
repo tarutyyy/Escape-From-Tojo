@@ -7,7 +7,7 @@ import httpx
 import psycopg
 from pydantic import ValidationError
 
-from . import repository
+from . import notify, repository
 from .client import fetch
 from .config import LiveSettings
 from .demo import simulation
@@ -96,11 +96,22 @@ def demo(interval, cycles):
                 sleep(5)
 
 
+def notify_test():
+    notifier = notify.from_env(live=False)
+    if notifier is None:
+        raise SystemExit(f"{notify.ENV} required")
+    sent = notifier.sender.post("【テスト】ESCAPE FROM TOJO の通知テストです")
+    notifier.close()
+    print("sent" if sent else "not sent")
+    return 0 if sent else 1
+
+
 def main():
     parser = argparse.ArgumentParser()
     modes = parser.add_subparsers(dest="mode")
     modes.add_parser("live-once")
     modes.add_parser("scheduled").add_argument("--live", action="store_true")
+    modes.add_parser("notify-test")
     demo_parser = modes.add_parser("demo")
     demo_parser.add_argument("--cycles", type=int, default=1, help="0 for continuous simulation")
     demo_parser.add_argument("--interval", type=int, default=2, help="seconds per API")
@@ -111,6 +122,8 @@ def main():
         return run(args.live)
     if args.mode == "live-once":
         return live()
+    if args.mode == "notify-test":
+        return notify_test()
     if args.mode == "demo":
         if args.interval < 1 or args.cycles < 0:
             parser.error("interval >= 1 and cycles >= 0 required")

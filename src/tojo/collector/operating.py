@@ -7,7 +7,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import repository
+from . import notify, repository
 from .client import fetch
 from .config import LiveSettings
 from .demo import simulation
@@ -50,7 +50,7 @@ def report(detection):
         )
 
 
-def collect(db, client, key, live):
+def collect(db, client, key, live, notifier=None):
     repository.acquire(db)
     anchor = datetime.now(UTC)
     start = monotonic()
@@ -71,12 +71,16 @@ def collect(db, client, key, live):
             if monotonic() - start - tick > 2:
                 previous.pop(endpoint, None)
                 detector.gap()
+                if notifier:
+                    notifier.gap()
                 print("skipped", endpoint, scheduled.isoformat(), flush=True)
                 continue
             attempt = repository.reserve(db, endpoint, scheduled)
             if attempt is None:
                 previous.pop(endpoint, None)
                 detector.gap()
+                if notifier:
+                    notifier.gap()
                 continue
             if not active(datetime.now(UTC), extra):
                 db.execute(
@@ -100,6 +104,8 @@ def collect(db, client, key, live):
                     detection = (*detector.summary(events), bins(sample.rows))
                 else:
                     detector.gap()
+                    if notifier:
+                        notifier.gap()
             repository.finish(db, attempt, result, summary, service, detection)
             if not live:
                 previous[endpoint] = sample.fingerprint()
@@ -108,6 +114,8 @@ def collect(db, client, key, live):
             print(endpoint, result.outcome, result.status, flush=True)
             if detection:
                 report(detection)
+                if notifier:
+                    notifier.update(detection[0], detection[3], result.finished)
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
                 print("collection blocked; review before restarting", flush=True)
                 return 78
@@ -143,7 +151,12 @@ def run(live=False):
                 transport=None if live else simulation(), timeout=5, trust_env=False
             ) as client,
         ):
-            return collect(db, client, key, live)
+            notifier = notify.from_env(live)
+            try:
+                return collect(db, client, key, live, notifier)
+            finally:
+                if notifier:
+                    notifier.close()
     except psycopg.Error:
         print("database unavailable or write failed")
         return 1
