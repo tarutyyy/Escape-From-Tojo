@@ -1,16 +1,21 @@
 """Opt-in Discord notification of line-level delay changes.
 
 One message when the line crosses the alert threshold, one when no train has been
-delayed for ``HOLD``. Messages carry counts only, never train identifiers. Sending runs
+delayed for ``HOLD``. Live starts include scheduled alternatives. Sending runs
 on its own thread so a slow or failing webhook cannot delay polling.
 """
 
 import os
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from queue import Full, Queue
 from threading import Thread
 
 import httpx
+
+from .detour_notice import alternatives
+
+DETOUR_TIMEOUT = 4.0
 
 ENV = "TOJO_DISCORD_WEBHOOK_URL"
 PREFIX = "https://discord.com/api/webhooks/"
@@ -59,9 +64,9 @@ class Discord:
         self._thread = Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def send(self, message: str):
+    def send(self, message: str, *, detour_at: datetime | None = None):
         try:
-            self._queue.put_nowait(self._label + message)
+            self._queue.put_nowait((self._label + message, detour_at))
         except Full:
             print("notify dropped: queue full", flush=True)
 
@@ -78,8 +83,21 @@ class Discord:
         return response.is_success
 
     def _run(self):
-        while (message := self._queue.get()) is not None:
-            self.post(message)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            while (item := self._queue.get()) is not None:
+                message, at = item
+                if at is not None:
+                    # Keep the original alert deliverable even if JR is slow or changes HTML.
+                    future = pool.submit(alternatives, at)
+                    done, _ = wait([future], timeout=DETOUR_TIMEOUT)
+                    if done and future.exception() is None:
+                        message += "\n" + future.result()
+                    else:
+                        reason = type(future.exception()).__name__ if done else "timeout"
+                        future.cancel()
+                        print("detour unavailable:", reason, flush=True)
+                        message += "\nJR迂回候補：時刻表を取得できませんでした。"
+                self.post(message)
 
     def close(self, timeout: float = 10):
         """Flush queued messages, waiting at most about ``timeout`` seconds."""
@@ -91,7 +109,8 @@ class Discord:
 
 
 class Notifier:
-    def __init__(self, sender):
+    def __init__(self, sender, *, live: bool = False):
+        self.live = live
         self.sender = sender
         self.primary = LineAlert(360)
         self.shadow = LineAlert(420)
@@ -113,7 +132,10 @@ class Notifier:
                 flush=True,
             )
             if rule is self.primary:
-                self.sender.send(message)
+                if self.live and rule.alerting:
+                    self.sender.send(message, detour_at=at)
+                else:
+                    self.sender.send(message)
 
     def gap(self):
         self.primary.gap()
@@ -129,7 +151,7 @@ def from_env(live: bool) -> Notifier | None:
     if not url:
         return None
     try:
-        return Notifier(Discord(url, label="" if live else "【デモ】"))
+        return Notifier(Discord(url, label="" if live else "【デモ】"), live=live)
     except ValueError:
         print("notify disabled: invalid webhook URL", flush=True)
         return None

@@ -111,3 +111,54 @@ def test_invalid_inputs(args):
             ["--day", "平日", "--from", "川越", "--depart", "10:00", "--walk", "5"] + args.split()
         )
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("stamp", "day"),
+    [
+        ("2026-12-22T15:01:00+00:00", "平日"),
+        ("2026-12-30T01:00:00+00:00", "土休日"),
+        ("2027-01-11T01:00:00+00:00", "土休日"),
+        ("2027-01-16T01:00:00+00:00", "土休日"),
+        ("2027-01-17T16:00:00+00:00", "土休日"),
+    ],
+)
+def test_notice_day(monkeypatch, stamp, day):
+    from datetime import datetime
+
+    from tojo.collector import detour_notice
+
+    def fetch(client, line, kind):
+        assert kind == day
+        return jr.BASE + "/2701/a", paper()
+
+    monkeypatch.setattr(jr, "fetch", fetch)
+    result = detour_notice.alternatives(datetime.fromisoformat(stamp))
+    assert "接続なし" in result
+    if stamp.startswith("2026-12-22"):
+        assert "翌00:02" in result
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_notice_routes(monkeypatch, missing):
+    from datetime import datetime
+
+    from tojo.collector import detour_notice
+
+    def fetch(client, line, kind):
+        if line == "武蔵野線" and missing:
+            raise httpx.ReadTimeout("offline")
+        return jr.BASE + "/2701/a", line
+
+    def options(line, day, origin, dest):
+        start, end = {"川越": (570, 630), "北朝霞": (575, 590), "武蔵浦和": (596, 620)}[origin]
+        return [jr.Ride("A", origin, dest, start, end)]
+
+    monkeypatch.setattr(jr, "fetch", fetch)
+    monkeypatch.setattr(jr, "rides", options)
+    out = detour_notice.alternatives(datetime.fromisoformat("2026-12-23T00:24:20+00:00"))
+    assert "09:25出発" in out and "池袋 10:30頃（約65分）" in out
+    if missing:
+        assert "朝霞台：時刻表を確認できません" in out
+    else:
+        assert "09:56発" in out and "池袋 10:20頃（約55分）" in out
