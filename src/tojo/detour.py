@@ -1,6 +1,7 @@
 """運転再開を待つ場合と迂回する場合を、手で書いた所要時間で比べる試作。"""
 
 import argparse
+import sys
 import tomllib
 from pathlib import Path
 
@@ -65,7 +66,16 @@ def minutes(text: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="python -m tojo.detour", description=__doc__)
+    args_in = sys.argv[1:] if argv is None else argv
+    if args_in[:1] == ["timetable"]:
+        from .timetable import jr_detour
+
+        return jr_detour.main(args_in[1:])
+    parser = argparse.ArgumentParser(
+        prog="python -m tojo.detour",
+        description=__doc__,
+        epilog="JR時刻表での計算は python -m tojo.detour timetable --help",
+    )
     parser.add_argument("file", type=Path, help="所要時間を書いた TOML ファイル")
     parser.add_argument("--resume", type=minutes, help="運転再開までの見込み（分）")
     parser.add_argument("--from", dest="origin", help="この出発駅の経路だけ表示する")
