@@ -106,9 +106,14 @@ def collect(db, client, key, live, notifier=None):
                     detector.gap()
                     if notifier:
                         notifier.gap()
-            repository.finish(db, attempt, result, summary, service, detection)
+            local = None
+            if live and detection is not None:
+                local = impact.snapshot(
+                    sample.rows, result.finished, sample.total - len(sample.rows)
+                )
+            repository.finish(db, attempt, result, summary, service, detection, local=local)
             if live and endpoint == TRAIN:
-                impact.publish(sample, result.finished, detection is not None)
+                impact.publish_snapshot(local or {})
             if not live:
                 previous[endpoint] = sample.fingerprint()
             if endpoint == TRAIN and sample.rows:

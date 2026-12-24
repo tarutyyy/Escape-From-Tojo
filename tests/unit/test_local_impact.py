@@ -4,7 +4,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from tojo.collector import impact
-from tojo.collector.observer import Observation
 from tojo.collector.schemas import RAILWAY, Train
 from tojo.reporter.impact import demo, main, render
 
@@ -63,18 +62,17 @@ def test_reject_bad_direction_station_and_time():
 def test_replace_and_expire(tmp_path, monkeypatch):
     path = tmp_path / "impact.json"
     monkeypatch.setattr(impact, "PATH", path)
-    sample = Observation(1, 0, [train()])
-    impact.publish(sample, AT, True)
+    impact.publish_snapshot(impact.snapshot([train()], AT))
     assert path.stat().st_mode & 0o077 == 0
     assert "最大5分00秒" in render(json.loads(path.read_text()), AT)
-    impact.publish(sample, AT, False)
+    impact.publish_snapshot({})
     with pytest.raises(ValueError):
         render(json.loads(path.read_text()), AT)
-    impact.publish(Observation(0, 0, []), AT, True)
+    impact.publish_snapshot(impact.snapshot([], AT))
     with pytest.raises(ValueError):
         render(json.loads(path.read_text()), AT)
     monkeypatch.setattr(impact, "PATH", tmp_path / "missing" / "data")
-    impact.publish(sample, AT, True)
+    impact.publish_snapshot(impact.snapshot([train()], AT))
 
 
 @pytest.mark.parametrize(

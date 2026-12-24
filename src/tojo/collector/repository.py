@@ -1,4 +1,5 @@
 import psycopg
+from psycopg.types.json import Jsonb
 
 
 def acquire(db):
@@ -25,7 +26,7 @@ def reserve(db, endpoint, scheduled):
     return row[0] if row else None
 
 
-def finish(db, attempt, result, summary, service=None, detection=None):
+def finish(db, attempt, result, summary, service=None, detection=None, *, local=None):
     with db.transaction():
         updated = db.execute(
             """UPDATE monitor.attempt SET finished_at=%s, elapsed_ms=%s,
@@ -60,7 +61,13 @@ def finish(db, attempt, result, summary, service=None, detection=None):
         if detection is not None:
             db.execute(
                 """INSERT INTO observation.detection
-                (attempt_id,active,started,cleared,max_delay_s,latency_s,delay_bins)
-                VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                (attempt, *detection),
+                (attempt_id,active,started,cleared,max_delay_s,latency_s,delay_bins,impact_v1)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (
+                    attempt,
+                    *detection,
+                    Jsonb({"groups": local["groups"], "excluded": local["excluded"]})
+                    if local is not None
+                    else None,
+                ),
             )

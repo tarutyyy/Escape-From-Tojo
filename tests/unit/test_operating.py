@@ -65,7 +65,8 @@ def test_stop_and_no_live_summary(monkeypatch, code):
     monkeypatch.setattr(op.repository, "acquire", lambda db: None)
     monkeypatch.setattr(op.repository, "reserve", lambda db, ep, t: 1)
 
-    def finish(db, attempt, result, summary, service, detection):
+    def finish(db, attempt, result, summary, service, detection, *, local):
+        assert (local is not None) == (detection is not None)
         assert summary is None
 
     monkeypatch.setattr(op.repository, "finish", finish)
@@ -97,7 +98,7 @@ def test_detection_reaches_notifier(monkeypatch):
     monkeypatch.setattr(op, "sleep", lambda dt: clock.__setitem__(0, clock[0] + dt))
     monkeypatch.setattr(op.repository, "acquire", lambda db: None)
     monkeypatch.setattr(op.repository, "reserve", lambda db, ep, t: 1)
-    monkeypatch.setattr(op.repository, "finish", lambda *args: None)
+    monkeypatch.setattr(op.repository, "finish", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         op, "fetch", lambda client, ep, key: Result("empty", Clock.now(UTC), 1, 200)
     )
