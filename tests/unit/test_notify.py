@@ -105,62 +105,23 @@ def test_comparison_and_recovery(capsys):
     assert "両方=1 6分のみ(解消済み)=1 7分到達未確定=1" in output
 
 
-@pytest.mark.parametrize("live", [True, False])
-def test_only_live_primary_start_adds_routes(monkeypatch, live):
-    from unittest.mock import Mock
-
-    lookup = Mock(return_value="池袋へのJR迂回候補")
-    monkeypatch.setattr(notify, "alternatives", lookup)
-    sent = []
+@pytest.mark.parametrize(("live", "prefix"), [(True, ""), (False, "【デモ】")])
+def test_discord_only_sends_start_and_clear(monkeypatch, live, prefix):
+    requests = []
 
     def handler(request):
-        sent.append(json.loads(request.content)["content"])
+        requests.append((request.method, str(request.url), json.loads(request.content)["content"]))
         return httpx.Response(204)
 
+    monkeypatch.setenv(notify.ENV, URL)
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        notifier = notify.Notifier(notify.Discord(URL, client), live=live)
+        monkeypatch.setattr(notify.httpx, "Client", lambda **kwargs: client)
+        notifier = notify.from_env(live)
         for minute, delay in [(0, 300), (1, 360), (2, 420), (3, 0), (8, 0)]:
             notifier.update(int(bool(delay)), delay or None, AT + timedelta(minutes=minute))
         notifier.close()
-    assert len(sent) == 2
-    assert ("池袋" in sent[0]) == live
-    assert "池袋" not in sent[1]
-    if live:
-        lookup.assert_called_once_with(AT + timedelta(minutes=1))
-    else:
-        lookup.assert_not_called()
 
-
-@pytest.mark.parametrize("slow", [True, False])
-def test_jr_failure_keeps_delay_and_clear(monkeypatch, slow):
-    from threading import Event
-
-    release = Event()
-    delivered = Event()
-    sent = []
-
-    def lookup(at):
-        if slow:
-            release.wait(3)
-        raise ValueError("sensitive")
-
-    def handler(request):
-        sent.append(json.loads(request.content)["content"])
-        if len(sent) == 2:
-            delivered.set()
-        return httpx.Response(204)
-
-    monkeypatch.setattr(notify, "alternatives", lookup)
-    monkeypatch.setattr(notify, "DETOUR_TIMEOUT", 0.05)
-    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        n = notify.Notifier(notify.Discord(URL, client), live=True)
-        try:
-            n.update(2, 300, AT)
-            n.update(0, None, AT + timedelta(minutes=1))
-            n.update(0, None, AT + timedelta(minutes=6))
-            assert delivered.wait(2)
-        finally:
-            release.set()
-            n.close()
-    assert "2本" in sent[0] and "取得できません" in sent[0]
-    assert "なくなりました" in sent[1]
+    assert requests == [
+        ("POST", URL, prefix + "東上線で遅延を検知しました（1本、最大約6分）"),
+        ("POST", URL, prefix + "東上線で遅延を検知中の列車がなくなりました"),
+    ]
