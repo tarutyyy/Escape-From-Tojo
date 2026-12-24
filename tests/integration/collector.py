@@ -50,6 +50,7 @@ with repository.connect() as db:
     repository.acquire(db)
     attempt = repository.reserve(db, TRAIN, now + timedelta(seconds=3))
     data = demo(now)
+    data["passages"] = [[-1, 12, 360, 1]]
     repository.finish(
         db,
         attempt,
@@ -62,7 +63,7 @@ with repository.connect() as db:
     stored = db.execute(
         "SELECT impact_v1 FROM observation.detection WHERE attempt_id=%s", (attempt,)
     ).fetchone()[0]
-    assert stored == {"groups": data["groups"], "excluded": 0}
+    assert stored == {"groups": data["groups"], "excluded": 0, "passages": data["passages"]}
     row = db.execute(
         "SELECT active,started,max_delay_s,latency_s,delay_bins FROM observation.detection WHERE attempt_id=%s",
         (attempt,),

@@ -2,7 +2,17 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tojo.reporter.trend import JST, Point, classify, example, main, report, series
+from tojo.reporter.trend import (
+    JST,
+    Point,
+    classify,
+    example,
+    main,
+    report,
+    sections,
+    series,
+    station_report,
+)
 
 END = datetime(2026, 12, 24, 12, tzinfo=JST)
 ZERO = Point(0, 0, 10)
@@ -60,6 +70,7 @@ def test_demo(capsys):
     main(
         [
             "--demo",
+            "--by-minute",
             "--station",
             "朝霞台",
             "--direction",
@@ -71,3 +82,42 @@ def test_demo(capsys):
     )
     text = capsys.readouterr().out
     assert "拡大傾向" in text and "下り" not in text and "12:00:00　360秒" in text
+
+
+def test_station_comparison(capsys):
+    main(["--demo", "--station", "朝霞台", "--direction", "上り"])
+    text = capsys.readouterr().out
+    assert "拡大傾向" in text and "下り" not in text and "5本 遅延中央値6.0分" in text
+    records = list(example(END, 5))
+    for _, data in records:
+        data["passages"][0][2] = 360 if data["passages"][0][2] == 60 else 0
+    records[-5][1]["passages"][0][3] = 2
+    lines = station_report(records, END, 5, station="朝霞台")
+    assert "回復傾向" in lines[1] and "6本" in lines[3] and "観測なし" in lines[4]
+
+
+def test_passage_missing_and_old_history():
+    records = list(example(END, 15))
+
+    def verdict(rows):
+        return station_report(rows, END, 15, station="朝霞台")[1]
+
+    assert "本数不足" in verdict(records[-9:])
+    assert "取得途絶" in verdict(records[:-2])
+    assert "空白" in verdict(records[:-7] + records[-2:])
+    for _, data in records[-16:]:
+        data["passages"] = []
+    assert "直近の通過なし" in verdict(records)
+    del records[-1][1]["passages"]
+    assert "通過履歴なし" in verdict(records)
+
+
+def test_sections_work_with_old_history():
+    records = list(example(END, 15))
+    for _, data in records:
+        del data["passages"]
+    lines = sections(records, END, 15)
+    assert len(lines) == 2 + 14 * 3
+    assert any("志木→和光市　拡大傾向" in line for line in lines)
+    assert any("和光市→志木　横ばい" in line for line in lines)
+    assert any("寄居→小川町　判定保留" in line for line in lines)

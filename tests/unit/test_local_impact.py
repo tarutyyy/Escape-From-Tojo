@@ -88,3 +88,22 @@ def test_invalid_selection(args):
     with pytest.raises(SystemExit) as exc:
         main(["--demo", *args])
     assert exc.value.code
+
+
+def test_passage_counts_only_first_station_observation_per_direction():
+    counter = impact.PassageCounter()
+
+    def tick(*rows):
+        data = impact.snapshot(rows, AT, counter=counter)
+        assert "private-id" not in json.dumps(data)
+        return data["passages"]
+
+    assert tick(train(start="Asakadai", end=None)) == []
+    assert tick(train(end=None)) == [[-1, 11, 300, 1]]
+    assert tick() == []
+    assert tick(train(delay=420)) == []
+    assert tick(train("Outbound", end=None)) == [[1, 11, 300, 1]]
+    assert tick(train(None)) == []
+    assert tick(*[train().model_copy(update={"identifier": str(i)}) for i in range(2)]) == [
+        [-1, 11, 300, 2]
+    ]
