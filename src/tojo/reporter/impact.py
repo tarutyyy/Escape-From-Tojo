@@ -51,13 +51,7 @@ def summary(rows):
     return f"観測{total}本　遅延{late}本（5分以上{five}本）　最大{mins}分{sec:02}秒"
 
 
-def render(data, now, station=None, origin=None, destination=None, direction=None):
-    if not data or not datetime.fromisoformat(data["at"]) <= now < datetime.fromisoformat(
-        data["expires"]
-    ):
-        raise ValueError("取得失敗または期限切れのため判定できません")
-    if not data["groups"]:
-        raise ValueError(f"位置と方向が有効な観測なし（除外{data['excluded']}件）")
+def scopes(groups, station=None, origin=None, destination=None, direction=None):
     lo, hi = 0, len(NAMES) - 1
     if origin is not None:
         a, b = NAMES.index(origin), NAMES.index(destination)
@@ -65,17 +59,28 @@ def render(data, now, station=None, origin=None, destination=None, direction=Non
             raise ValueError("出発駅と到着駅の順序・方向を確認してください")
         direction = 1 if a < b else -1
         lo, hi = sorted((a, b))
+    for d, label in LABEL.items():
+        if direction and d != direction:
+            continue
+        rows = [r for r in groups if r[0] == d and lo <= r[1] <= hi and lo <= r[2] <= hi]
+        if station:
+            rows = [r for r in rows if r[1] == r[2] == NAMES.index(station)]
+        scope = f"{station}付近" if station else f"{origin}→{destination}" if origin else "全線"
+        yield d, label, scope, rows
+
+
+def render(data, now, station=None, origin=None, destination=None, direction=None):
+    if not data or not datetime.fromisoformat(data["at"]) <= now < datetime.fromisoformat(
+        data["expires"]
+    ):
+        raise ValueError("取得失敗または期限切れのため判定できません")
+    if not data["groups"]:
+        raise ValueError(f"位置と方向が有効な観測なし（除外{data['excluded']}件）")
     first, last = map(stamp, data["generated"])
     lines = [
         f"東上線　取得 {stamp(data['at'])} JST　生成 {first}〜{last}　全線除外{data['excluded']}件"
     ]
-    for d, label in LABEL.items():
-        if direction and d != direction:
-            continue
-        rows = [r for r in data["groups"] if r[0] == d and lo <= r[1] <= hi and lo <= r[2] <= hi]
-        if station:
-            rows = [r for r in rows if r[1] == r[2] == NAMES.index(station)]
-        scope = f"{station}付近" if station else f"{origin}→{destination}" if origin else "全線"
+    for d, label, scope, rows in scopes(data["groups"], station, origin, destination, direction):
         lines.append(f"{label} {scope}　{summary(rows)}")
         if not station:
             for r in sorted(rows, key=lambda r: (d * r[1], d * r[2])):

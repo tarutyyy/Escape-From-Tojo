@@ -53,7 +53,12 @@ services:
       - site-data:/app/data
   reporter:
     profiles: ["app"]
-    image: tojo-python:local
+    image: tojo-python:${TOJO_REPORTER_TAG:-local}
+    environment:
+      PGHOST: db
+      PGUSER: tojo_reader
+      PGDATABASE: tojo_${TOJO_MODE:?}
+      PGPASSWORD: ${TOJO_READER_PASSWORD:?}
     command: ["python", "-m", "tojo.reporter"]
 volumes:
   pgdata:

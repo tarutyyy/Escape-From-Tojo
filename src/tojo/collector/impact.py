@@ -50,6 +50,7 @@ STATIONS = {
     "Tamayodo": "玉淀",
     "Yorii": "寄居",
 }
+# Persisted impact_v1 station indices are fixed. A reordered line needs a new version.
 NAMES = tuple(STATIONS.values())
 INDEX = {"odpt.Station:Tobu.Tojo." + code: i for i, code in enumerate(STATIONS)}
 DIRECTIONS = {"odpt.RailDirection:Inbound": -1, "odpt.RailDirection:Outbound": 1}
@@ -60,6 +61,7 @@ MAX_AGE = timedelta(seconds=60)
 def snapshot(rows: list[Train], at: datetime, excluded=0):
     groups = defaultdict(list)
     generated = []
+    newest = {}
     expires = at + MAX_AGE
     for train in rows:
         direction = DIRECTIONS.get(train.direction)
@@ -74,7 +76,9 @@ def snapshot(rows: list[Train], at: datetime, excluded=0):
         ):
             excluded += 1
             continue
-        groups[direction, start, end].append(train.delay)
+        key = direction, start, end
+        groups[key].append(train.delay)
+        newest[key] = max(newest.get(key, train.generated), train.generated)
         generated.append(train.generated)
         expires = min(expires, train.valid)
     return {
@@ -83,17 +87,25 @@ def snapshot(rows: list[Train], at: datetime, excluded=0):
         "generated": [min(generated).isoformat(), max(generated).isoformat()] if generated else [],
         "excluded": excluded,
         "groups": [
-            [d, a, b, len(ds), sum(v > 0 for v in ds), sum(v >= 300 for v in ds), max(ds)]
+            [
+                d,
+                a,
+                b,
+                len(ds),
+                sum(v > 0 for v in ds),
+                sum(v >= 300 for v in ds),
+                max(ds),
+                int(newest[d, a, b].timestamp()),
+            ]
             for (d, a, b), ds in sorted(groups.items())
         ],
     }
 
 
-def publish(sample, at, ok):
+def publish_snapshot(data):
     """Replace even on failure so a lost feed doesn't look like normal service."""
     tmp = None
     try:
-        data = snapshot(sample.rows, at, sample.total - len(sample.rows)) if ok else {}
         with NamedTemporaryFile(dir=PATH.parent, delete=False, mode="w") as f:
             tmp = Path(f.name)
             json.dump(data, f)
