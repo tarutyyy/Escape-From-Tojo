@@ -1,0 +1,108 @@
+"""Latest Tojo observations for an internal, same-container CLI. No train IDs."""
+
+import json
+import os
+from collections import defaultdict
+from datetime import datetime, timedelta
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from .schemas import Train
+
+STATIONS = {
+    "Ikebukuro": "池袋",
+    "KitaIkebukuro": "北池袋",
+    "ShimoItabashi": "下板橋",
+    "Oyama": "大山",
+    "NakaItabashi": "中板橋",
+    "Tokiwadai": "ときわ台",
+    "KamiItabashi": "上板橋",
+    "TobuNerima": "東武練馬",
+    "ShimoAkatsuka": "下赤塚",
+    "Narimasu": "成増",
+    "Wakoshi": "和光市",
+    "Asaka": "朝霞",
+    "Asakadai": "朝霞台",
+    "Shiki": "志木",
+    "Yanasegawa": "柳瀬川",
+    "Mizuhodai": "みずほ台",
+    "Tsuruse": "鶴瀬",
+    "Fujimino": "ふじみ野",
+    "KamiFukuoka": "上福岡",
+    "Shingashi": "新河岸",
+    "Kawagoe": "川越",
+    "Kawagoeshi": "川越市",
+    "Kasumigaseki": "霞ヶ関",
+    "Tsurugashima": "鶴ヶ島",
+    "Wakaba": "若葉",
+    "Sakado": "坂戸",
+    "KitaSakado": "北坂戸",
+    "Takasaka": "高坂",
+    "HigashiMatsuyama": "東松山",
+    "ShinrinKoen": "森林公園",
+    "Tsukinowa": "つきのわ",
+    "MusashiRanzan": "武蔵嵐山",
+    "Ogawamachi": "小川町",
+    "TobuTakezawa": "東武竹沢",
+    "MinamiYorii": "みなみ寄居",
+    "Obusuma": "男衾",
+    "Hachigata": "鉢形",
+    "Tamayodo": "玉淀",
+    "Yorii": "寄居",
+}
+NAMES = tuple(STATIONS.values())
+INDEX = {"odpt.Station:Tobu.Tojo." + code: i for i, code in enumerate(STATIONS)}
+DIRECTIONS = {"odpt.RailDirection:Inbound": -1, "odpt.RailDirection:Outbound": 1}
+PATH = Path("/dev/shm") / f"tojo-impact-{os.getuid()}.json"
+MAX_AGE = timedelta(seconds=60)
+
+
+def snapshot(rows: list[Train], at: datetime, excluded=0):
+    groups = defaultdict(list)
+    generated = []
+    expires = at + MAX_AGE
+    for train in rows:
+        direction = DIRECTIONS.get(train.direction)
+        start = INDEX.get(train.station)
+        end = INDEX.get(train.destination or train.station)
+        if (
+            direction is None
+            or start is None
+            or end is None
+            or (end - start) * direction < 0
+            or not train.generated <= at < train.valid
+        ):
+            excluded += 1
+            continue
+        groups[direction, start, end].append(train.delay)
+        generated.append(train.generated)
+        expires = min(expires, train.valid)
+    return {
+        "at": at.isoformat(),
+        "expires": expires.isoformat(),
+        "generated": [min(generated).isoformat(), max(generated).isoformat()] if generated else [],
+        "excluded": excluded,
+        "groups": [
+            [d, a, b, len(ds), sum(v > 0 for v in ds), sum(v >= 300 for v in ds), max(ds)]
+            for (d, a, b), ds in sorted(groups.items())
+        ],
+    }
+
+
+def publish(sample, at, ok):
+    """Replace even on failure so a lost feed doesn't look like normal service."""
+    tmp = None
+    try:
+        data = snapshot(sample.rows, at, sample.total - len(sample.rows)) if ok else {}
+        with NamedTemporaryFile(dir=PATH.parent, delete=False, mode="w") as f:
+            tmp = Path(f.name)
+            json.dump(data, f)
+        tmp.replace(PATH)
+    except OSError:
+        print("impact snapshot unavailable", flush=True)
+        for path in (tmp, PATH):
+            if path:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass

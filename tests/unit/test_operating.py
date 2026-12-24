@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -5,6 +6,11 @@ import pytest
 
 from tojo.collector import operating as op
 from tojo.collector.client import Result
+
+
+@pytest.fixture(autouse=True)
+def isolate_impact(tmp_path, monkeypatch):
+    monkeypatch.setattr(op.impact, "PATH", tmp_path / "impact.json")
 
 
 def at(hour, minute):
@@ -70,6 +76,8 @@ def test_stop_and_no_live_summary(monkeypatch, code):
 
     monkeypatch.setattr(op, "fetch", fetch)
     assert op.collect(None, None, "fake", True) == (0 if code == 200 else 78)
+    data = json.loads(op.impact.PATH.read_text())
+    assert (data["groups"] == []) if code == 200 else (data == {})
     assert calls == (
         [("Train", 0), ("TrainInformation", 7.5), ("Train", 15)] if code == 200 else [("Train", 0)]
     )

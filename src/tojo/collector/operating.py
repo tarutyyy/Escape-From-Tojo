@@ -7,7 +7,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import notify, repository
+from . import impact, notify, repository
 from .client import fetch
 from .config import LiveSettings
 from .demo import simulation
@@ -107,6 +107,8 @@ def collect(db, client, key, live, notifier=None):
                     if notifier:
                         notifier.gap()
             repository.finish(db, attempt, result, summary, service, detection)
+            if live and endpoint == TRAIN:
+                impact.publish(sample, result.finished, detection is not None)
             if not live:
                 previous[endpoint] = sample.fingerprint()
             if endpoint == TRAIN and sample.rows:
