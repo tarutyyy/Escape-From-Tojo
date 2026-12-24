@@ -2,7 +2,7 @@
 
 import json
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -58,7 +58,27 @@ PATH = Path("/dev/shm") / f"tojo-impact-{os.getuid()}.json"
 MAX_AGE = timedelta(seconds=60)
 
 
-def snapshot(rows: list[Train], at: datetime, excluded=0):
+class PassageCounter:
+    """Keep identifiers in memory only. Seed on startup to avoid recounting trains."""
+
+    def __init__(self):
+        self.seen = {}
+        self.ready = False
+
+    def begin(self, at):
+        self.seen = {k: t for k, t in self.seen.items() if at - t < timedelta(hours=4)}
+
+    def record(self, train, direction, station, at):
+        key = train.identifier, direction, station
+        new = key not in self.seen
+        self.seen[key] = at
+        return self.ready and new
+
+
+def snapshot(rows: list[Train], at: datetime, excluded=0, counter=None):
+    passages = Counter()
+    if counter is not None:
+        counter.begin(at)
     groups = defaultdict(list)
     generated = []
     newest = {}
@@ -76,12 +96,16 @@ def snapshot(rows: list[Train], at: datetime, excluded=0):
         ):
             excluded += 1
             continue
+        if counter is not None and counter.record(train, direction, start, at):
+            passages[direction, start, train.delay] += 1
         key = direction, start, end
         groups[key].append(train.delay)
         newest[key] = max(newest.get(key, train.generated), train.generated)
         generated.append(train.generated)
         expires = min(expires, train.valid)
-    return {
+    if counter is not None and generated:
+        counter.ready = True
+    result = {
         "at": at.isoformat(),
         "expires": expires.isoformat(),
         "generated": [min(generated).isoformat(), max(generated).isoformat()] if generated else [],
@@ -100,6 +124,9 @@ def snapshot(rows: list[Train], at: datetime, excluded=0):
             for (d, a, b), ds in sorted(groups.items())
         ],
     }
+    if counter is not None:
+        result["passages"] = [[*key, count] for key, count in sorted(passages.items())]
+    return result
 
 
 def publish_snapshot(data):

@@ -66,7 +66,7 @@ def finish(db, attempt, result, summary, service=None, detection=None, *, local=
                 (
                     attempt,
                     *detection,
-                    Jsonb({"groups": local["groups"], "excluded": local["excluded"]})
+                    Jsonb({k: local[k] for k in ("groups", "excluded", "passages") if k in local})
                     if local is not None
                     else None,
                 ),

@@ -57,6 +57,7 @@ def collect(db, client, key, live, notifier=None):
     extra = None
     previous = {}
     detector = Detector()
+    counter = impact.PassageCounter()
     cycle = failures = 0
     while True:
         for offset, endpoint in PLAN:
@@ -109,7 +110,7 @@ def collect(db, client, key, live, notifier=None):
             local = None
             if live and detection is not None:
                 local = impact.snapshot(
-                    sample.rows, result.finished, sample.total - len(sample.rows)
+                    sample.rows, result.finished, sample.total - len(sample.rows), counter
                 )
             repository.finish(db, attempt, result, summary, service, detection, local=local)
             if live and endpoint == TRAIN:
