@@ -77,6 +77,26 @@ uv run --locked python -m tojo.timetable.demo
 - 列車位置は約 15 秒おきなので、遅れが API に現れてから検知まで、最短でも約 15 秒（2 回目の観測）かかります。
 - しきい値（`Rule`）は暫定値です。運行情報との時間差の調査結果を見て決めます。
 
+### 駅・区間・方向別の遅延を確認する（内部用）
+
+東上線39駅を対象に、現在位置ごとの観測本数、遅延秒が正の本数、5分以上の本数、最大遅延を表示します。Discordの連続確認・解除条件は適用しません。
+
+```sh
+# 手元で架空の観測を試す
+uv run --locked python -m tojo.reporter.impact --demo --from 朝霞台 --to 池袋
+
+# 更新後の収集コンテナが稼働しているホストで実行
+docker exec tojo-scheduled python -m tojo.reporter.impact
+docker exec tojo-scheduled python -m tojo.reporter.impact --direction 下り
+docker exec tojo-scheduled python -m tojo.reporter.impact --station 川越 --direction 上り
+docker exec tojo-scheduled python -m tojo.reporter.impact --from 川越 --to 池袋
+```
+
+- 上りは池袋方面、下りは寄居方面です。区間指定では駅順から方向を決め、両端の駅付近と区間内に収まる駅間の列車を集計します。駅単独ではその駅付近だけを表示します。
+- ODPTの列車位置で次駅がない場合は「駅付近」とし、停車とは断定しません。駅間の列車は両端の駅に加算しません。未観測は遅延ゼロと区別します。方向不明、駅順との矛盾、対象外の駅、期限切れ等は全線の除外数に含めます。
+- `scheduled --live` のTrain取得を再利用します。列車IDや応答本文は含めず、最新の集計だけを同じコンテナの `/dev/shm` に置きます。取得失敗時は無効化し、最も早い有効期限または取得60秒後の早い方で表示を止めます。読み取りに失敗した場合も終了コード1を返します。
+- 表示は列車が観測された位置での遅れです。遅延の発生源、駅での待ち時間、利用者の到着遅れは推定していません。
+
 ### Discord への通知
 
 Discord のチャンネル設定「連携サービス」でウェブフックを作り、URL を `.env.dev`（本番は各環境の設定）の `TOJO_DISCORD_WEBHOOK_URL` に設定します。未設定なら通知しません。URL を知る人は誰でも投稿できるので、コミットしないでください。
