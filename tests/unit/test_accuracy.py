@@ -71,12 +71,6 @@ def test_no_usable_train_never_clears():
     assert len(alerts) == 1 and not alerts[0].cleared
 
 
-def test_worsening_stays_in_one_alert():
-    alerts, _ = run(lambda m: (1, 400) if m < 10 else (3, 1200), 20)
-    assert len(alerts) == 1
-    assert [at - T0 for at in alerts[0].worse] == [timedelta(minutes=10)]
-
-
 def test_skipped_poll_restarts_quiet_time():
     alerts, _ = run(late(10, 20), 40, skip=lambda s: s == 23 * 60)
     assert alerts[0].end - T0 == timedelta(minutes=28, seconds=15)

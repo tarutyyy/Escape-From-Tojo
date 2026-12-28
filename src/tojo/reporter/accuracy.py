@@ -15,7 +15,7 @@ import json
 import statistics
 import sys
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from tojo.collector.notify import HOLD, LineAlert
@@ -38,7 +38,6 @@ class Alert:
     peak_at: datetime
     end: datetime | None = None  # last poll seen when never cleared
     cleared: bool = False
-    worse: list[datetime] = field(default_factory=list)  # follow-up messages
 
 
 @dataclass
@@ -78,11 +77,9 @@ def replay(trains, single=360, multi=2):
         active, delay = row["active"], row["max"]
         # LineAlert fires on two trains; map another count onto that condition.
         message = rule.update(2 if active >= multi else min(active, 1), delay, at)
-        if message and rule.event == "start":
+        if message and rule.alerting:
             current = Alert(at, active, delay, delay, at)
             alerts.append(current)
-        elif message and rule.event == "worse":
-            current.worse.append(at)
         elif message:
             current.end, current.cleared = at, True
             current = None
@@ -191,8 +188,6 @@ def notifications(alerts, episodes):
             flags.append("発表なし")
         if a.cleared and any(n.start <= a.end - HOLD <= n.end for n in episodes):
             flags.append("発表中に解消通知")
-        if a.worse:
-            flags.append("拡大通知" + ",".join(f"{at:%H:%M}" for at in a.worse))
         if not a.cleared:
             flags.append("解消未確認")
         print(
@@ -202,9 +197,9 @@ def notifications(alerts, episodes):
         )
     again = sum(b.start - a.end <= LEAD for a, b in itertools.pairwise(alerts) if a.cleared)
     days = Counter((a.start - timedelta(hours=4)).date().isoformat() for a in alerts)
-    worse = sum(len(a.worse) for a in alerts)
+    worse = sum(a.peak >= 900 and a.peak >= 2 * a.delay for a in alerts)
     print("営業日別の発生通知", dict(days))
-    print(f"解消後30分以内の再通知 {again}件 / 拡大通知 {worse}件")
+    print(f"解消後30分以内の再通知 {again}件 / 通知後に最大15分以上かつ2倍以上に悪化 {worse}件")
 
 
 def official(alerts, episodes):

@@ -1,0 +1,113 @@
+import io
+import json
+from datetime import UTC, datetime, timedelta
+
+from tojo.collector.impact import NAMES
+from tojo.reporter import route
+
+T0 = datetime(2026, 12, 25, 0, 0, tzinfo=UTC)
+NODES = (15, 12, 10, 1)
+
+
+def test_station_numbers():
+    assert [NAMES[i] for i in (15, 12, 10, 0)] == ["みずほ台", "朝霞台", "和光市", "池袋"]
+
+
+def rows(delay, minutes, stopped=lambda m, node: False, visible=lambda m: True):
+    """One train passes every node each 4 minutes; delay(minute, node) in minutes."""
+    out = []
+    for s in range(0, minutes * 60, 15):
+        m = s / 60
+        passages = [
+            [-1, n, int(delay(m, n) * 60), 1] for n in NODES if s % 240 == 0 and not stopped(m, n)
+        ]
+        groups = [[-1, n, n - 1, 1, 0, 0, 0, 0] for n in (14, 13, 11, 8)] if visible(m) else []
+        at = (T0 + timedelta(seconds=s)).isoformat()
+        out.append({"api": "Train", "time": at, "passages": passages, "groups": groups})
+    return io.StringIO("\n".join(map(json.dumps, out)))
+
+
+def run(*args, **kw):
+    return [w.episodes for w in route.replay(route.load(rows(*args, **kw))[0])]
+
+
+def last(low, high, value):
+    """Extra delay picked up only between 和光市 and 池袋."""
+    return lambda m, node: value if node == 1 and low <= m < high else 0
+
+
+def test_normal_service_and_one_late_train():
+    assert run(lambda m, n: 0, 120) == [[], [], []]
+    assert run(last(40, 44, 30), 120) == [[], [], []]
+
+
+def test_delay_inherited_from_upstream_is_not_a_reason_to_change():
+    assert run(lambda m, n: 25, 120) == [[], [], []]
+
+
+def test_loss_in_last_section_only():
+    first, second, third = run(last(30, 70, 15), 140)
+    assert first == second == []
+    assert len(third) == 1 and third[0].cleared and third[0].peak == 15
+
+
+def test_consecutive_incidents_are_separate_despite_a_residual_delay():
+    windows = ((30, 60), (100, 130), (170, 200))
+
+    def delay(m, node):
+        return (15 if any(a <= m < b for a, b in windows) else 4) if node == 1 else 0
+
+    third = run(delay, 260)[2]
+    assert len(third) == 3 and all(e.cleared for e in third)
+
+
+def test_stoppage_is_detected_without_any_reported_delay():
+    third = run(lambda m, n: 0, 120, stopped=lambda m, n: n == 1 and 30 <= m < 70)[2]
+    assert len(third) == 1 and third[0].cleared
+    # Last exit at 28 min leaves the 16 min entry due at 31: 5 grace + 10 lost + 3 to confirm.
+    assert third[0].start == T0 + timedelta(minutes=49)
+
+
+OFFSET = {15: 0, 12: 8, 10: 12, 1: 27}
+
+
+def service(departures, minutes):
+    """On-time trains that take the usual time between nodes."""
+    out = []
+    for s in range(0, minutes * 60, 15):
+        m = s / 60
+        ages = [m - d for d in departures]
+        passages = [[-1, n, 0, 1] for a in ages for n, o in OFFSET.items() if a == o]
+        groups = []
+        for a in ages:
+            if 0 <= a < 27:
+                node = next(n for n in (10, 12, 15) if a >= OFFSET[n])
+                groups.append([-1, node, node - 1, 1, 0, 0, 0, 0])
+        at = (T0 + timedelta(seconds=s)).isoformat()
+        out.append({"api": "Train", "time": at, "passages": passages, "groups": groups})
+    return [w.episodes for w in route.replay(out_rows(out))]
+
+
+def out_rows(out):
+    return route.load(io.StringIO("\n".join(map(json.dumps, out))))[0]
+
+
+def test_gap_from_upstream_or_sparse_service_is_not_a_stoppage():
+    resumed = [*range(0, 40, 5), *range(80, 140, 5)]
+    assert service(resumed, 170) == [[], [], []]
+    assert service(range(0, 140, 20), 170) == [[], [], []]
+
+
+def test_no_visible_train_is_unknown():
+    gone = {"stopped": lambda m, n: m >= 60, "visible": lambda m: m < 60}
+    assert run(lambda m, n: 0, 180, **gone) == [[], [], []]
+    third = run(last(30, 400, 15), 180, **gone)[2]
+    assert len(third) == 1 and not third[0].cleared
+
+
+def test_report(capsys):
+    assert route.main([], rows(last(30, 70, 15), 140)) == 0
+    assert "2026-12-25 1" in capsys.readouterr().out
+    assert route.main(["--limits", "20,30,20"], rows(last(30, 70, 15), 140)) == 0
+    assert "2026-12-25 0" in capsys.readouterr().out
+    assert route.main([], io.StringIO("")) == 1
