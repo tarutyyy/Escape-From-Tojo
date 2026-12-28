@@ -107,11 +107,12 @@ def collect(db, client, key, live, notifier=None):
                     detector.gap()
                     if notifier:
                         notifier.gap()
-            local = None
-            if live and detection is not None:
-                local = impact.snapshot(
+            seen = None
+            if detection is not None:
+                seen = impact.snapshot(
                     sample.rows, result.finished, sample.total - len(sample.rows), counter
                 )
+            local = seen if live else None
             repository.finish(db, attempt, result, summary, service, detection, local=local)
             if live and endpoint == TRAIN:
                 impact.publish_snapshot(local or {})
@@ -122,8 +123,14 @@ def collect(db, client, key, live, notifier=None):
             print(endpoint, result.outcome, result.status, flush=True)
             if detection:
                 report(detection)
-                if notifier:
+                if notifier and sample.rows:
                     notifier.update(detection[0], detection[3], result.finished)
+                elif notifier:
+                    notifier.gap()  # no usable train is unknown, not recovered
+            if notifier and seen:
+                notifier.trains(result.finished, seen)
+            if notifier and endpoint == INFO and service:
+                notifier.notice(result.finished, service[6])  # announcement category
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
                 print("collection blocked; review before restarting", flush=True)
                 return 78
