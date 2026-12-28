@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from tojo.collector.impact import NAMES
 from tojo.reporter import route
+from tojo.reporter.accuracy import Notice
 
 T0 = datetime(2026, 12, 25, 0, 0, tzinfo=UTC)
 NODES = (15, 12, 10, 1)
@@ -108,6 +109,14 @@ def test_no_visible_train_is_unknown():
 def test_report(capsys):
     assert route.main([], rows(last(30, 70, 15), 140)) == 0
     assert "2026-12-25 1" in capsys.readouterr().out
+    trains, _ = route.load(rows(last(30, 70, 15), 140))
+    watches = route.replay(trains)
+    at = trains[0]["time"] + timedelta(minutes=50)
+    route.official(watches, [Notice(at, at, True)])
+    assert "和光市→池袋 15分(" in capsys.readouterr().out
+    route.sensitivity(trains, route.SECTIONS)
+    text = capsys.readouterr().out
+    assert "15分以上: みずほ台→朝霞台 0件 / 朝霞台→和光市 0件 / 和光市→池袋 1件" in text
     assert route.main(["--limits", "20,30,20"], rows(last(30, 70, 15), 140)) == 0
     assert "2026-12-25 0" in capsys.readouterr().out
     assert route.main([], io.StringIO("")) == 1

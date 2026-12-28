@@ -16,7 +16,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
-from tojo.reporter.accuracy import JST, clock, notices, quantiles
+from tojo.reporter.accuracy import JST, LEAD, clock, notices, quantiles
 
 MINUTE = timedelta(minutes=1)
 RECENT = 20 * MINUTE
@@ -65,7 +65,7 @@ class Watch:
     since: datetime | None = None  # start of the current run toward a state change
     episode: Episode | None = None
     episodes: list[Episode] = field(default_factory=list)
-    losses: list[float] = field(default_factory=list)
+    losses: list[tuple[datetime, float]] = field(default_factory=list)
     unknown: int = 0
 
     def reset(self):
@@ -114,7 +114,7 @@ class Watch:
             self.unknown += 1
             self.since = None  # unknown neither starts nor ends an episode
             return
-        self.losses.append(loss)
+        self.losses.append((at, loss))
         current = self.episode
         if current:
             current.end = at
@@ -162,7 +162,9 @@ def report(watches, episodes, days):
         s = watch.section
         judged = len(watch.losses)
         print(f"\n## {s.name}（{s.limit:g}分以上の損失で「{s.action}」）")
-        print(f"判定 {judged}回 / 不明 {watch.unknown}回 / 損失 {quantiles(watch.losses, '分')}")
+        print(
+            f"判定 {judged}回 / 不明 {watch.unknown}回 / 損失 {quantiles([x for _, x in watch.losses], '分')}"
+        )
         for e in watch.episodes:
             official = any(n.start <= e.end and n.end >= e.start for n in episodes)
             print(
@@ -177,6 +179,27 @@ def report(watches, episodes, days):
     print("\n## 営業日ごとの通知件数（3区間の合計）")
     for day in days:
         print(day, count[day])
+
+
+def official(watches, episodes):
+    """Largest loss per section around each notice, whether or not it reached the limit."""
+    print("\n## 公式発表ごとの最大損失（発表の30分前〜30分後）")
+    for n in episodes:
+        parts = []
+        for w in watches:
+            near = [(x, t) for t, x in w.losses if n.start - LEAD <= t <= n.end + LEAD]
+            peak, at = max(near, key=lambda pair: pair[0], default=(None, None))
+            value = "不明" if at is None else f"{peak:.0f}分" + (f"({at:%H:%M})" if peak else "")
+            parts.append(f"{w.section.name} {value}")
+        print(f"{clock(n.start)}〜{clock(n.end)} " + " / ".join(parts))
+
+
+def sensitivity(trains, sections):
+    print("\n## 基準を変えた場合の通知件数")
+    for limit in (3, 5, 7, 10, 15):
+        watches = replay(trains, [replace(s, limit=limit) for s in sections])
+        counts = " / ".join(f"{w.section.name} {len(w.episodes)}件" for w in watches)
+        print(f"{limit:>2}分以上: {counts}")
 
 
 def limits(text):
@@ -201,7 +224,10 @@ def main(argv=None, stream=None):
     episodes = notices(infos)
     print(f"公式の遅延・見合わせ案内 {len(episodes)}件")
     days = sorted({(r["time"] - timedelta(hours=4)).date().isoformat() for r in trains})
-    report(replay(trains, sections), episodes, days)
+    watches = replay(trains, sections)
+    report(watches, episodes, days)
+    official(watches, episodes)
+    sensitivity(trains, sections)
     return 0
 
 
