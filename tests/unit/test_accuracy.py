@@ -85,5 +85,5 @@ def test_multi_threshold():
 def test_report_runs(capsys):
     assert accuracy.main([], rows(late(10, 30), 60, [(20, 28)])) == 0
     text = capsys.readouterr().out
-    assert "発表前に通知 先行+607秒" in text and "<- 現行" in text
+    assert "発表前に通知 先行+607秒" in text and "<- 従来" in text
     assert accuracy.main([], io.StringIO("")) == 1

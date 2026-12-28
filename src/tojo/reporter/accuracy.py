@@ -1,4 +1,4 @@
-"""Replay the line notification from stored detection counts and compare it with notices.
+"""Replay the former line-wide notification from stored counts and compare it with notices.
 
 Input is JSON lines on stdin, produced by ``scripts/export-accuracy.sql``. The active count
 and maximum delay are the values the live notifier received, so ``LineAlert`` is reused
@@ -180,7 +180,7 @@ def clock(at):
 
 
 def notifications(alerts, episodes):
-    print("\n## 3. 現行条件（2本以上または6分以上）の通知")
+    print("\n## 3. 全線の従来条件（2本以上または6分以上）の通知")
     for a in alerts:
         reason = "2本以上" if a.delay < 360 else "6分以上" if a.active < 2 else "両方"
         flags = []
@@ -226,7 +226,7 @@ def compare(trains, episodes):
             alone = sum(not any(supports(a, n) for n in episodes) for a in alerts)
             per = [f"{x / days:.1f}" if days else "-" for x in (len(alerts), alone)]
             middle = f"{statistics.median(leads):+.0f}" if leads else "-"
-            mark = "  <- 現行" if (single, multi) == (360, 2) else ""
+            mark = "  <- 従来" if (single, multi) == (360, 2) else ""
             print(
                 f"{single // 60:>3}分 {multi:>3}本 | {per[0]:>7} {per[1]:>11} | "
                 f"{states['見逃し']:>6} {states['以前から通知中']:>14} | {middle:>8}{mark}"

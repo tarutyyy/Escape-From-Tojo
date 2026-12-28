@@ -1,8 +1,8 @@
-"""Opt-in Discord notification of line-level delay changes.
+"""Opt-in Discord notification for one trip, judged by ``tojo.collector.route``.
 
-One message when the line crosses the alert threshold, one when no train has been
-delayed for ``HOLD``. Messages carry counts only, never train identifiers. Sending runs
-on its own thread so a slow or failing webhook cannot delay polling.
+Messages carry no train identifiers. Sending runs on its own thread so a slow or failing
+webhook cannot delay polling. The earlier line-wide rule is still evaluated and logged for
+comparison, but never sent.
 """
 
 import os
@@ -11,6 +11,8 @@ from queue import Full, Queue
 from threading import Thread
 
 import httpx
+
+from .route import Route
 
 ENV = "TOJO_DISCORD_WEBHOOK_URL"
 PREFIX = "https://discord.com/api/webhooks/"
@@ -96,16 +98,29 @@ class Discord:
 class Notifier:
     def __init__(self, sender):
         self.sender = sender
+        self.route = Route()
         self.primary = LineAlert(360)
         self.shadow = LineAlert(420)
         self.started = None
 
+    def trains(self, at: datetime, snapshot: dict):
+        """Feed one ``impact.snapshot`` that includes passages."""
+        self._send(self.route.trains(at, snapshot["passages"], snapshot["groups"]), at)
+
+    def notice(self, at: datetime, label: str | None):
+        self._send(self.route.notice(at, label), at)
+
+    def _send(self, messages, at):
+        for message in messages:
+            print("route_notify", at.isoformat(), message, flush=True)
+            self.sender.send(message)
+
     def update(self, active: int, max_delay: int | None, at: datetime):
+        """Log the line-wide rules only; they fired for delays nobody needed to act on."""
         # Both rules share the same recovery condition. A shadow episode
         # therefore always belongs to the current primary episode.
         for rule in (self.primary, self.shadow):
-            message = rule.update(active, max_delay, at)
-            if not message:
+            if not rule.update(active, max_delay, at):
                 continue
             if rule is self.primary and rule.alerting:
                 self.started = at
@@ -115,8 +130,6 @@ class Notifier:
                 f"{event} {at.isoformat()} {active} {max_delay or 0}",
                 flush=True,
             )
-            if rule is self.primary:
-                self.sender.send(message)
 
     def gap(self):
         self.primary.gap()

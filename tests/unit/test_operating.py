@@ -117,9 +117,85 @@ def test_detection_reaches_notifier(monkeypatch, visible):
         return Result("ok", now, 1, 200, payload=[row])
 
     monkeypatch.setattr(op, "fetch", fetch)
+    trains, notices = [], []
     notifier = SimpleNamespace(
-        update=lambda *args: updates.append(args), gap=lambda: gaps.append(1)
+        update=lambda *args: updates.append(args),
+        gap=lambda: gaps.append(1),
+        trains=lambda *args: trains.append(args),
+        notice=lambda *args: notices.append(args),
     )
     assert op.collect(None, None, "fake", True, notifier) == 0
     assert [args[:2] for args in updates] == ([(0, None), (1, 400)] if visible else [])
     assert len(gaps) == (0 if visible else 2)  # no train is unknown, not recovered
+    assert len(trains) == 2 and all("passages" in snapshot for _, snapshot in trains)
+    assert [label for _, label in notices] == [None]
+
+
+def test_live_messages_match_the_offline_replay(monkeypatch):
+    """Drive the real loop with synthetic trains, then replay what it stored."""
+    from tojo.collector import notify
+    from tojo.reporter.route import simulate
+
+    clock = [0.0]
+    begin = datetime(2026, 12, 17, 8, 0, tzinfo=op.JST)
+    codes = ["odpt.Station:Tobu.Tojo." + code for code in op.impact.STATIONS]
+    offsets = {15: 0, 12: 8, 10: 12, 1: 27}
+    stored, sent = [], []
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return (begin + timedelta(seconds=clock[0])).astimezone(tz)
+
+    def finish(db, attempt, result, summary, service, detection, *, local):
+        if local:
+            stored.append({"time": result.finished, **local})
+        elif service:
+            stored.append({"time": result.finished, "label": service[6]})
+
+    def fetch(client, endpoint, key):
+        now = Clock.now(UTC)
+        minute = clock[0] / 60
+        if minute >= 150:
+            return Result("http_error", now, 1, 403)
+        base = {
+            "odpt:railway": "odpt.Railway:Tobu.Tojo",
+            "dc:date": (now - timedelta(seconds=5)).isoformat(),
+            "dct:valid": (now + timedelta(minutes=5)).isoformat(),
+        }
+        if endpoint == op.INFO:
+            text = {"ja": "平常どおり運転しています。"}
+            return Result("ok", now, 1, 200, payload=[{**base, "odpt:trainInformationText": text}])
+        rows = []
+        for start in range(0, 150, 4):
+            age = minute - start
+            if 0 <= age < 29:
+                node = next(n for n in (1, 10, 12, 15) if age >= offsets[n])
+                late = node == 1 and 50 <= minute < 90
+                rows.append(
+                    {
+                        **base,
+                        "owl:sameAs": f"fake-{start}",
+                        "odpt:fromStation": codes[node],
+                        "odpt:toStation": codes[node - 1],
+                        "odpt:railDirection": "odpt.RailDirection:Inbound",
+                        "odpt:delay": 900 if late else 0,
+                    }
+                )
+        return Result("ok", now, 1, 200, payload=rows)
+
+    monkeypatch.setattr(op, "datetime", Clock)
+    monkeypatch.setattr(op, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(op, "sleep", lambda dt: clock.__setitem__(0, clock[0] + dt))
+    monkeypatch.setattr(op.repository, "acquire", lambda db: None)
+    monkeypatch.setattr(op.repository, "reserve", lambda db, ep, t: 1)
+    monkeypatch.setattr(op.repository, "finish", finish)
+    monkeypatch.setattr(op, "fetch", fetch)
+    notifier = notify.Notifier(SimpleNamespace(send=sent.append))
+    assert op.collect(None, None, "fake", True, notifier) == 78
+    assert len(sent) == 2
+    assert sent[0].startswith("和光市→池袋で約15分余計にかかっています。和光市で有楽町線")
+    assert sent[1] == "和光市→池袋はほぼ普段どおりに戻りました"
+    trains = [r for r in stored if "passages" in r]
+    infos = [r for r in stored if "label" in r]
+    assert infos and [m for _, m in simulate(trains, infos)[1]] == sent

@@ -3,6 +3,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 from tojo.collector.impact import NAMES
+from tojo.collector.route import Route
 from tojo.reporter import route
 
 T0 = datetime(2026, 12, 25, 0, 0, tzinfo=UTC)
@@ -27,8 +28,12 @@ def rows(delay, minutes, stopped=lambda m, node: False, visible=lambda m: True):
     return io.StringIO("\n".join(map(json.dumps, out)))
 
 
+def replay(trains, infos=()):
+    return route.simulate(trains, infos)[0].watches
+
+
 def run(*args, **kw):
-    return [w.episodes for w in route.replay(route.load(rows(*args, **kw))[0])]
+    return [w.episodes for w in replay(route.load(rows(*args, **kw))[0])]
 
 
 def last(low, high, value):
@@ -85,7 +90,7 @@ def service(departures, minutes, late=lambda d: 0):
                 groups.append([-1, node, node - 1, 1, 0, 0, 0, 0])
         at = (T0 + timedelta(seconds=s)).isoformat()
         out.append({"api": "Train", "time": at, "passages": passages, "groups": groups})
-    return route.replay(out_rows(out))
+    return replay(out_rows(out))
 
 
 def out_rows(out):
@@ -103,7 +108,7 @@ def test_no_visible_train_is_unknown():
     assert run(lambda m, n: 0, 180, **gone) == [[], [], []]
     third = run(last(30, 400, 15), 180, **gone)[2]
     assert len(third) == 1 and not third[0].cleared
-    watch = route.replay(route.load(rows(last(30, 400, 15), 180, **gone))[0])[2]
+    watch = replay(route.load(rows(last(30, 400, 15), 180, **gone))[0])[2]
     late = T0 + timedelta(minutes=120)
     assert route.coverage(watch, late, late + timedelta(minutes=30)) == "すべて不明"
 
@@ -122,27 +127,58 @@ def test_suspension_without_visible_trains_is_reported():
             for m in range(120)
         ]
 
+    def stops(label, **kw):
+        trains, _ = route.load(rows(lambda m, n: 0, 120, **kw))
+        return route.simulate(trains, infos(label))
+
     gone = {"stopped": lambda m, n: m >= 30, "visible": lambda m: m < 30}
-    dark = route.replay(route.load(rows(lambda m, n: 0, 120, **gone))[0])
     label = "予告 / 運転見合わせの案内"
-    (start, end, sections), *more = route.blocked(dark, infos(label))
-    assert not more and len(sections) == 3
-    assert start - T0 == timedelta(minutes=43)  # last seen before 30, dark at 40, confirmed
-    assert end - T0 == timedelta(minutes=95)
-    assert route.blocked(dark, infos("遅延の案内")) == []
+    result, sent = stops(label, **gone)
+    (stop,) = result.stops
+    assert len(stop.sections) == 3
+    assert stop.start - T0 == timedelta(minutes=43)  # last seen before 30, dark at 40, confirmed
+    assert stop.end - T0 == timedelta(minutes=95)
+    assert "確認できません" in sent[0][1] and "発表がなくなりました" in sent[1][1]
+    assert stops("遅延の案内", **gone)[1] == []
 
     seen = {"stopped": lambda m, n: 30 <= m < 56, "visible": lambda m: not 30 <= m < 56}
-    briefly = route.replay(route.load(rows(lambda m, n: 0, 120, **seen))[0])
-    assert [(s[0], s[1]) for s in route.blocked(briefly, infos(label))] == [(start, end)]
-    running = route.replay(route.load(rows(lambda m, n: 0, 120))[0])
-    assert route.blocked(running, infos(label)) == []
+    assert [(s.start, s.end) for s in stops(label, **seen)[0].stops] == [(stop.start, stop.end)]
+    assert stops(label)[1] == []
+
+
+def test_missing_notice_changes_nothing_and_a_short_outage_keeps_the_episode():
+    live = Route()
+    for m in range(14):
+        live.notice(T0 + timedelta(minutes=m), "運転見合わせの案内")
+    assert live.stop and live.notice(T0 + timedelta(minutes=14), None) == []
+    trains, _ = route.load(rows(last(30, 90, 15), 140))
+    cut = [r for r in trains if not 60 <= (r["time"] - T0) / timedelta(minutes=1) < 70]
+    watch = replay(cut)[2]
+    assert len(watch.episodes) == 1 and watch.episodes[0].cleared
+
+
+def test_live_process_keeps_no_history():
+    live = Route()
+    sent = []
+    for r in route.load(rows(last(30, 70, 15), 140))[0]:
+        sent += live.trains(r["time"], r["passages"], r["groups"])
+    assert len(sent) == 2 and "和光市で有楽町線・副都心線" in sent[0]
+    assert not any(w.losses or w.unknown or w.ends or w.episodes for w in live.watches)
+
+
+def test_outbound_trains_are_ignored():
+    trains, _ = route.load(rows(last(30, 70, 15), 140))
+    for r in trains:
+        for row in r["passages"] + r["groups"]:
+            row[0] = 1
+    assert route.simulate(trains)[1] == []
 
 
 def test_report(capsys):
     assert route.main([], rows(last(30, 70, 15), 140)) == 0
     assert "2026-12-25 1" in capsys.readouterr().out
     trains, _ = route.load(rows(last(30, 70, 15), 140))
-    watches = route.replay(trains)
+    watches = replay(trains)
     at = trains[0]["time"] + timedelta(minutes=50)
     route.official(watches, [{"time": at, "label": "判定保留"}, {"time": at, "label": "平常運転"}])
     text = capsys.readouterr().out

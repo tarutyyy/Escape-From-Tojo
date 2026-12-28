@@ -76,7 +76,7 @@ def test_parallel_thresholds(active, delay, starts, capsys):
     notifier = notify.Notifier(sender)
     for i in range(2):
         notifier.update(active, delay, AT + timedelta(seconds=i))
-    assert sender.send.call_count == int(starts > 0)
+    assert sender.send.call_count == 0  # logged for comparison, never sent
     assert capsys.readouterr().out.count(" start ") == starts
 
 
@@ -91,12 +91,10 @@ def test_comparison_and_recovery(capsys):
         notifier.update(int(bool(delay)), delay or None, AT + timedelta(minutes=minute))
     notifier.gap()
     notifier.update(0, None, AT + timedelta(minutes=12))
-    assert sender.send.call_count == 1
     notifier.update(0, None, AT + timedelta(minutes=17))
-    assert sender.send.call_count == 2
     for minute, delay in [(18, 360), (19, 0), (24, 0), (25, 360)]:
         notifier.update(int(bool(delay)), delay or None, AT + timedelta(minutes=minute))
-    assert sender.send.call_count == 5
+    assert sender.send.call_count == 0
     logs = capsys.readouterr().out
     assert logs.count("420 clear") == 1
     report(logs.splitlines())
@@ -106,7 +104,7 @@ def test_comparison_and_recovery(capsys):
 
 
 @pytest.mark.parametrize(("live", "prefix"), [(True, ""), (False, "【デモ】")])
-def test_discord_only_sends_start_and_clear(monkeypatch, live, prefix):
+def test_discord_sends_only_route_messages(monkeypatch, live, prefix):
     requests = []
 
     def handler(request):
@@ -117,11 +115,12 @@ def test_discord_only_sends_start_and_clear(monkeypatch, live, prefix):
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         monkeypatch.setattr(notify.httpx, "Client", lambda **kwargs: client)
         notifier = notify.from_env(live)
-        for minute, delay in [(0, 300), (1, 360), (2, 420), (3, 0), (8, 0)]:
-            notifier.update(int(bool(delay)), delay or None, AT + timedelta(minutes=minute))
+        for minute in range(30):
+            at = AT + timedelta(minutes=minute)
+            notifier.update(3, 1200, at)
+            notifier.notice(at, "運転見合わせの案内" if minute < 20 else "平常運転")
         notifier.close()
 
-    assert requests == [
-        ("POST", URL, prefix + "東上線で遅延を検知しました（1本、最大約6分）"),
-        ("POST", URL, prefix + "東上線で遅延を検知中の列車がなくなりました"),
-    ]
+    assert [r[:2] for r in requests] == [("POST", URL)] * 2
+    assert requests[0][2].startswith(prefix + "公式が運転見合わせを発表中で、みずほ台→朝霞台、")
+    assert requests[1][2].startswith(prefix + "公式の運転見合わせの発表がなくなりました")
