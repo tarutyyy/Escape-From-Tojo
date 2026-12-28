@@ -179,6 +179,18 @@ psql -X -At -f scripts/export-replay.sql | uv run --locked python -m tojo.report
 - 公式の案内は遅れて、人手で出ます。案内がないことは遅れがないことを意味しないので、誤検知は上限として読んでください。
 - 公式の遅延案内が 5 件未満のうちは、表に注意が出ます。順位づけには使わないでください。
 
+### 通知の精度を公式発表と照合する
+
+保存済みの判定本数と最大遅延を本番と同じ通知条件で再生し、通知ごとの継続時間、公式発表との前後関係、条件を変えた場合の件数を表示します。
+
+```sh
+ssh serveradmin@m720q 'docker exec -i tojo-prod-db-1 psql -X -At -U tojo_reader -d tojo_prod' < scripts/export-accuracy.sql | uv run --locked python -m tojo.reporter.accuracy
+```
+
+- 読み取り専用ロールで書き出します。列車 ID と発表の本文は含みません。
+- 収集の再起動や Discord の配信成否は DB に残らないため、実際の投稿とは異なる場合があります。投稿の判定記録は journal の `alert_compare` 行、送信失敗は `notify failed` 行で確認できます。
+- 「発表なし」は誤報の確定ではありません。発表時に通知が30分より前から続いていた場合は「以前から通知中」とし、先行時間に含めません。
+
 ## 迂回比較の試作
 
 運転再開まで何分以上かかるなら迂回が早いかを、手で書いた所要時間から計算します。API キーと DB は不要です。
