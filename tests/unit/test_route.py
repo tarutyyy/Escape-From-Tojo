@@ -71,21 +71,21 @@ def test_stoppage_is_detected_without_any_reported_delay():
 OFFSET = {15: 0, 12: 8, 10: 12, 1: 27}
 
 
-def service(departures, minutes):
-    """On-time trains that take the usual time between nodes."""
+def service(departures, minutes, late=lambda d: 0):
+    """Trains that take the usual time between nodes, each keeping its initial delay."""
     out = []
     for s in range(0, minutes * 60, 15):
         m = s / 60
-        ages = [m - d for d in departures]
-        passages = [[-1, n, 0, 1] for a in ages for n, o in OFFSET.items() if a == o]
-        groups = []
-        for a in ages:
+        passages, groups = [], []
+        for d in departures:
+            a = m - d
+            passages += [[-1, n, late(d) * 60, 1] for n, o in OFFSET.items() if a == o]
             if 0 <= a < 27:
                 node = next(n for n in (10, 12, 15) if a >= OFFSET[n])
                 groups.append([-1, node, node - 1, 1, 0, 0, 0, 0])
         at = (T0 + timedelta(seconds=s)).isoformat()
         out.append({"api": "Train", "time": at, "passages": passages, "groups": groups})
-    return [w.episodes for w in route.replay(out_rows(out))]
+    return route.replay(out_rows(out))
 
 
 def out_rows(out):
@@ -94,8 +94,8 @@ def out_rows(out):
 
 def test_gap_from_upstream_or_sparse_service_is_not_a_stoppage():
     resumed = [*range(0, 40, 5), *range(80, 140, 5)]
-    assert service(resumed, 170) == [[], [], []]
-    assert service(range(0, 140, 20), 170) == [[], [], []]
+    assert not any(w.episodes for w in service(resumed, 170))
+    assert not any(w.episodes for w in service(range(0, 140, 20), 170))
 
 
 def test_no_visible_train_is_unknown():
@@ -106,6 +106,32 @@ def test_no_visible_train_is_unknown():
     watch = route.replay(route.load(rows(last(30, 400, 15), 180, **gone))[0])[2]
     late = T0 + timedelta(minutes=120)
     assert route.coverage(watch, late, late + timedelta(minutes=30)) == "すべて不明"
+
+
+def test_upstream_delay_changing_quickly_is_not_a_loss_here():
+    for step in (4, 7, 10):
+        watches = service(range(0, 160, step), 190, lambda d: 14 if 40 <= d < 90 else 0)
+        assert not any(w.episodes for w in watches)
+        assert max(x for w in watches for _, x in w.losses) < 1
+
+
+def test_suspension_without_visible_trains_is_reported():
+    def infos(label, end=90):
+        return [
+            {"time": T0 + timedelta(minutes=m), "label": label if m < end else "平常運転"}
+            for m in range(120)
+        ]
+
+    gone = {"stopped": lambda m, n: m >= 30, "visible": lambda m: m < 30}
+    dark = route.replay(route.load(rows(lambda m, n: 0, 120, **gone))[0])
+    label = "予告 / 運転見合わせの案内"
+    (start, end, sections), *more = route.blocked(dark, infos(label))
+    assert not more and len(sections) == 3
+    assert start - T0 == timedelta(minutes=43)  # last seen before 30, dark at 40, confirmed
+    assert end - T0 == timedelta(minutes=95)
+    assert route.blocked(dark, infos("遅延の案内")) == []
+    running = route.replay(route.load(rows(lambda m, n: 0, 120))[0])
+    assert route.blocked(running, infos(label)) == []
 
 
 def test_report(capsys):

@@ -12,6 +12,7 @@ import argparse
 import json
 import statistics
 import sys
+from bisect import bisect_right
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -19,12 +20,17 @@ from datetime import datetime, timedelta
 from tojo.reporter.accuracy import JST, LEAD, MERGE, clock, notices, quantiles
 
 MINUTE = timedelta(minutes=1)
-RECENT = 20 * MINUTE
-TRAINS = 5  # passages compared at each end, at most
+RECENT = 10 * MINUTE  # passages at each end whose median delays are compared
+KEEP = 40 * MINUTE
+# Trains leaving now entered about one transit time ago. Delays there may have changed quickly
+# and real transit times vary, so the highest median over these shifts is the reference.
+SHIFTS = (-5, 0, 5, 10)
 FEWEST = 2
 GRACE = 5.0  # minutes a train may be overdue at the exit without counting as lost
 ENTER = 3 * MINUTE
 LEAVE = 5 * MINUTE
+DARK = 10 * MINUTE  # a section without a judged loss for this long cannot be seen
+SUSPENDED = "運転見合わせの案内"
 BREAK = 5 * MINUTE  # longer without data: start over
 
 
@@ -67,6 +73,7 @@ class Watch:
     episodes: list[Episode] = field(default_factory=list)
     losses: list[tuple[datetime, float]] = field(default_factory=list)
     unknown: list[datetime] = field(default_factory=list)
+    ends: list[tuple] = field(default_factory=list)  # (time, entry, exit) delays in minutes
 
     def reset(self):
         self.passed = {"entry": deque(), "exit": deque()}
@@ -85,14 +92,21 @@ class Watch:
         overdue = 0.0
         if self.waiting:
             overdue = (at - self.waiting) / MINUTE - s.transit - GRACE
-        ends = [
-            [delay for t, delay in self.passed[key] if at - t <= RECENT][-TRAINS:]
-            for key in ("entry", "exit")
-        ]
+        after = self.delay("exit", at)
+        before = [self.delay("entry", at - (s.transit + x) * MINUTE) for x in SHIFTS]
+        before = max((x for x in before if x is not None), default=None)
         added = 0.0
-        if min(map(len, ends)) >= FEWEST:
-            added = (statistics.median(ends[1]) - statistics.median(ends[0])) / 60
+        if after is not None and before is not None:
+            added = after - before
+            self.ends.append((at, before, after))
+        elif not self.waiting:
+            return None  # nothing measured is not the same as nothing lost
         return max(0.0, overdue, added)
+
+    def delay(self, key, until):
+        """Median delay in minutes of passages in the RECENT window ending at ``until``."""
+        values = [delay for t, delay in self.passed[key] if until - RECENT < t <= until]
+        return statistics.median(values) / 60 if len(values) >= FEWEST else None
 
     def update(self, at, passages, groups):
         for key, stations in (("entry", self.section.entry), ("exit", self.section.exit)):
@@ -100,7 +114,7 @@ class Watch:
             for _, station, delay, count in passages:
                 if station in stations:
                     queue.extend([(at, delay)] * count)
-            while len(queue) > 1 and at - queue[0][0] > RECENT:
+            while len(queue) > 1 and at - queue[0][0] > KEEP:
                 queue.popleft()
         entered = [t for t, _ in self.passed["entry"]]
         if self.passed["exit"] and self.passed["exit"][-1][0] == at:
@@ -181,6 +195,40 @@ def report(watches, episodes, days):
         print(day, count[day])
 
 
+def blocked(watches, infos):
+    """Announced suspensions during which some section could not be judged."""
+    seen = [[t for t, _ in w.losses] for w in watches]
+    out = []
+    since = current = prev = begin = None
+    for row in infos:
+        at = row["time"]
+        if prev and at - prev > BREAK:
+            since = current = begin = None
+        prev = at
+        begin = begin or at
+        dark = [
+            w.section.name
+            for w, times in zip(watches, seen, strict=True)
+            if at - max([begin, *times[: bisect_right(times, at)][-1:]]) >= DARK
+        ]
+        state = SUSPENDED in (row.get("label") or "") and bool(dark)
+        if current:
+            current[1] = at
+        if state == bool(current):
+            since = None
+            continue
+        since = since or at
+        if at - since < (LEAVE if current else ENTER):
+            continue
+        since = None
+        if current:
+            current = None
+        else:
+            current = [at, at, dark]
+            out.append(current)
+    return out
+
+
 def periods(infos):
     """Consecutive notices other than normal service, including unclassified ones."""
     out = []
@@ -231,7 +279,14 @@ def timeline(watches):
                 mark = "?" if blind > len(values) else ""
                 cells.append(f"{at:%H:%M} {max(values):.0f}{mark}" if values else f"{at:%H:%M} ?")
                 at = until
-            print("    " + " / ".join(cells))
+            print("    損失 " + " / ".join(cells))
+            near = [x for x in w.ends if e.start - 60 * MINUTE <= x[0] < e.end + 10 * MINUTE]
+            cells, last = [], None
+            for t, before, after in near:
+                if last is None or t - last >= 10 * MINUTE:
+                    cells.append(f"{t:%H:%M} {before:.0f}→{after:.0f}")
+                    last = t
+            print("    遅れ(入口→出口) " + " / ".join(cells))
 
 
 def sensitivity(trains, sections):
@@ -267,6 +322,10 @@ def main(argv=None, stream=None):
     watches = replay(trains, sections)
     report(watches, episodes, days)
     timeline(watches)
+    stops = blocked(watches, infos)
+    print(f"\n## 見合わせの発表中で列車を確認できない区間がある（通知 {len(stops)}件）")
+    for start, end, dark in stops:
+        print(f"{clock(start)}〜{clock(end)} {'、'.join(dark)}")
     official(watches, infos)
     sensitivity(trains, sections)
     return 0
