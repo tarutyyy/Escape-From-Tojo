@@ -16,7 +16,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
-from tojo.reporter.accuracy import JST, LEAD, clock, notices, quantiles
+from tojo.reporter.accuracy import JST, LEAD, MERGE, clock, notices, quantiles
 
 MINUTE = timedelta(minutes=1)
 RECENT = 20 * MINUTE
@@ -66,7 +66,7 @@ class Watch:
     episode: Episode | None = None
     episodes: list[Episode] = field(default_factory=list)
     losses: list[tuple[datetime, float]] = field(default_factory=list)
-    unknown: int = 0
+    unknown: list[datetime] = field(default_factory=list)
 
     def reset(self):
         self.passed = {"entry": deque(), "exit": deque()}
@@ -111,7 +111,7 @@ class Watch:
             self.waiting = at
         loss = self.loss(at, groups)
         if loss is None:
-            self.unknown += 1
+            self.unknown.append(at)
             self.since = None  # unknown neither starts nor ends an episode
             return
         self.losses.append((at, loss))
@@ -163,7 +163,7 @@ def report(watches, episodes, days):
         judged = len(watch.losses)
         print(f"\n## {s.name}（{s.limit:g}分以上の損失で「{s.action}」）")
         print(
-            f"判定 {judged}回 / 不明 {watch.unknown}回 / 損失 {quantiles([x for _, x in watch.losses], '分')}"
+            f"判定 {judged}回 / 不明 {len(watch.unknown)}回 / 損失 {quantiles([x for _, x in watch.losses], '分')}"
         )
         for e in watch.episodes:
             official = any(n.start <= e.end and n.end >= e.start for n in episodes)
@@ -181,17 +181,57 @@ def report(watches, episodes, days):
         print(day, count[day])
 
 
-def official(watches, episodes):
-    """Largest loss per section around each notice, whether or not it reached the limit."""
-    print("\n## 公式発表ごとの最大損失（発表の30分前〜30分後）")
-    for n in episodes:
-        parts = []
+def periods(infos):
+    """Consecutive notices other than normal service, including unclassified ones."""
+    out = []
+    for row in infos:
+        label = row.get("label")
+        if label in (None, "平常運転"):
+            continue
+        at = row["time"]
+        if out and at - out[-1][1] <= MERGE:
+            out[-1][1] = at
+            out[-1][2][label] += 1
+        else:
+            out.append([at, at, Counter({label: 1})])
+    return out
+
+
+def coverage(watch, start, end):
+    """Largest loss and the share of polls that could not be judged."""
+    near = [(x, t) for t, x in watch.losses if start <= t <= end]
+    blind = sum(start <= t <= end for t in watch.unknown)
+    if not near:
+        return "すべて不明" if blind else "観測なし"
+    peak, at = max(near, key=lambda pair: pair[0])
+    when = f"({at:%H:%M})" if peak else ""
+    return f"最大{peak:.0f}分{when} 不明{blind / (blind + len(near)):.0%}"
+
+
+def official(watches, infos):
+    print("\n## 平常以外の公式発表と区間ごとの損失（発表の30分前〜30分後）")
+    for start, end, labels in periods(infos):
+        kinds = "、".join(f"{k}×{n}" for k, n in labels.most_common())
+        print(f"{clock(start)}〜{clock(end)} {kinds}")
         for w in watches:
-            near = [(x, t) for t, x in w.losses if n.start - LEAD <= t <= n.end + LEAD]
-            peak, at = max(near, key=lambda pair: pair[0], default=(None, None))
-            value = "不明" if at is None else f"{peak:.0f}分" + (f"({at:%H:%M})" if peak else "")
-            parts.append(f"{w.section.name} {value}")
-        print(f"{clock(n.start)}〜{clock(n.end)} " + " / ".join(parts))
+            print(f"    {w.section.name} {coverage(w, start - LEAD, end + LEAD)}")
+
+
+def timeline(watches):
+    print("\n## 通知した時間帯の損失の推移（10分ごとの最大、?は不明を半分超含む）")
+    for w in watches:
+        for e in w.episodes:
+            print(f"{w.section.name} {clock(e.start)} に通知")
+            at = e.start - 60 * MINUTE
+            cells = []
+            while at < e.end + 10 * MINUTE:
+                until = at + 10 * MINUTE
+                values = [x for t, x in w.losses if at <= t < until]
+                blind = sum(at <= t < until for t in w.unknown)
+                mark = "?" if blind > len(values) else ""
+                cells.append(f"{at:%H:%M} {max(values):.0f}{mark}" if values else f"{at:%H:%M} ?")
+                at = until
+            print("    " + " / ".join(cells))
 
 
 def sensitivity(trains, sections):
@@ -226,7 +266,8 @@ def main(argv=None, stream=None):
     days = sorted({(r["time"] - timedelta(hours=4)).date().isoformat() for r in trains})
     watches = replay(trains, sections)
     report(watches, episodes, days)
-    official(watches, episodes)
+    timeline(watches)
+    official(watches, infos)
     sensitivity(trains, sections)
     return 0
 

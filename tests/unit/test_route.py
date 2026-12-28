@@ -4,7 +4,6 @@ from datetime import UTC, datetime, timedelta
 
 from tojo.collector.impact import NAMES
 from tojo.reporter import route
-from tojo.reporter.accuracy import Notice
 
 T0 = datetime(2026, 12, 25, 0, 0, tzinfo=UTC)
 NODES = (15, 12, 10, 1)
@@ -104,6 +103,9 @@ def test_no_visible_train_is_unknown():
     assert run(lambda m, n: 0, 180, **gone) == [[], [], []]
     third = run(last(30, 400, 15), 180, **gone)[2]
     assert len(third) == 1 and not third[0].cleared
+    watch = route.replay(route.load(rows(last(30, 400, 15), 180, **gone))[0])[2]
+    late = T0 + timedelta(minutes=120)
+    assert route.coverage(watch, late, late + timedelta(minutes=30)) == "すべて不明"
 
 
 def test_report(capsys):
@@ -112,8 +114,12 @@ def test_report(capsys):
     trains, _ = route.load(rows(last(30, 70, 15), 140))
     watches = route.replay(trains)
     at = trains[0]["time"] + timedelta(minutes=50)
-    route.official(watches, [Notice(at, at, True)])
-    assert "和光市→池袋 15分(" in capsys.readouterr().out
+    route.official(watches, [{"time": at, "label": "判定保留"}, {"time": at, "label": "平常運転"}])
+    text = capsys.readouterr().out
+    assert "判定保留×1" in text and "和光市→池袋 最大15分(" in text and "不明0%" in text
+    route.timeline(watches)
+    text = capsys.readouterr().out
+    assert "に通知" in text and " 15" in text
     route.sensitivity(trains, route.SECTIONS)
     text = capsys.readouterr().out
     assert "15分以上: みずほ台→朝霞台 0件 / 朝霞台→和光市 0件 / 和光市→池袋 1件" in text
