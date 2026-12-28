@@ -130,6 +130,10 @@ def test_suspension_without_visible_trains_is_reported():
     assert start - T0 == timedelta(minutes=43)  # last seen before 30, dark at 40, confirmed
     assert end - T0 == timedelta(minutes=95)
     assert route.blocked(dark, infos("遅延の案内")) == []
+
+    seen = {"stopped": lambda m, n: 30 <= m < 56, "visible": lambda m: not 30 <= m < 56}
+    briefly = route.replay(route.load(rows(lambda m, n: 0, 120, **seen))[0])
+    assert [(s[0], s[1]) for s in route.blocked(briefly, infos(label))] == [(start, end)]
     running = route.replay(route.load(rows(lambda m, n: 0, 120))[0])
     assert route.blocked(running, infos(label)) == []
 

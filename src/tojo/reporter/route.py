@@ -211,7 +211,8 @@ def blocked(watches, infos):
             for w, times in zip(watches, seen, strict=True)
             if at - max([begin, *times[: bisect_right(times, at)][-1:]]) >= DARK
         ]
-        state = SUSPENDED in (row.get("label") or "") and bool(dark)
+        # Trains may reappear for a while; the same suspension must not be announced twice.
+        state = SUSPENDED in (row.get("label") or "") and bool(dark or current)
         if current:
             current[1] = at
         if state == bool(current):
