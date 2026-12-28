@@ -84,9 +84,11 @@ def test_stop_and_no_live_summary(monkeypatch, code):
     )
 
 
-def test_detection_reaches_notifier(monkeypatch):
+@pytest.mark.parametrize("visible", [True, False])
+def test_detection_reaches_notifier(monkeypatch, visible):
     clock = [0.0]
     updates = []
+    gaps = []
 
     class Clock:
         @staticmethod
@@ -99,9 +101,25 @@ def test_detection_reaches_notifier(monkeypatch):
     monkeypatch.setattr(op.repository, "acquire", lambda db: None)
     monkeypatch.setattr(op.repository, "reserve", lambda db, ep, t: 1)
     monkeypatch.setattr(op.repository, "finish", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        op, "fetch", lambda client, ep, key: Result("empty", Clock.now(UTC), 1, 200)
+
+    def fetch(client, endpoint, key):
+        now = Clock.now(UTC)
+        row = {
+            "owl:sameAs": "fake",
+            "odpt:railway": "odpt.Railway:Tobu.Tojo",
+            "odpt:fromStation": "fake",
+            "odpt:delay": 400,
+            "dc:date": (now - timedelta(seconds=5)).isoformat(),
+            "dct:valid": (now + timedelta(minutes=5)).isoformat(),
+        }
+        if endpoint != op.TRAIN or not visible:
+            return Result("empty", now, 1, 200)
+        return Result("ok", now, 1, 200, payload=[row])
+
+    monkeypatch.setattr(op, "fetch", fetch)
+    notifier = SimpleNamespace(
+        update=lambda *args: updates.append(args), gap=lambda: gaps.append(1)
     )
-    notifier = SimpleNamespace(update=lambda *args: updates.append(args), gap=lambda: None)
     assert op.collect(None, None, "fake", True, notifier) == 0
-    assert [args[:2] for args in updates] == [(0, None), (0, None)]
+    assert [args[:2] for args in updates] == ([(0, None), (1, 400)] if visible else [])
+    assert len(gaps) == (0 if visible else 2)  # no train is unknown, not recovered

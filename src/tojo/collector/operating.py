@@ -122,8 +122,10 @@ def collect(db, client, key, live, notifier=None):
             print(endpoint, result.outcome, result.status, flush=True)
             if detection:
                 report(detection)
-                if notifier:
+                if notifier and sample.rows:
                     notifier.update(detection[0], detection[3], result.finished)
+                elif notifier:
+                    notifier.gap()  # no usable train is unknown, not recovered
             if result.status in (401, 403, 429) or 0 in result.remaining or result.retry_after > 0:
                 print("collection blocked; review before restarting", flush=True)
                 return 78

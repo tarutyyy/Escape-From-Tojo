@@ -66,10 +66,15 @@ def test_long_open_alert_is_not_counted_as_a_miss_or_lead():
     assert run(late(5, 80), 100, [(60, 70)])[1] == [("以前から通知中", None)]
 
 
-def test_clear_with_no_trains_is_flagged():
+def test_no_usable_train_never_clears():
     alerts, _ = run(late(10, 20), 40, usable=lambda m: 0 if m >= 20 else 20)
-    assert alerts[0].cleared and alerts[0].blind
-    assert not run(late(10, 20), 40)[0][0].blind
+    assert len(alerts) == 1 and not alerts[0].cleared
+
+
+def test_worsening_stays_in_one_alert():
+    alerts, _ = run(lambda m: (1, 400) if m < 10 else (3, 1200), 20)
+    assert len(alerts) == 1
+    assert [at - T0 for at in alerts[0].worse] == [timedelta(minutes=10)]
 
 
 def test_skipped_poll_restarts_quiet_time():
